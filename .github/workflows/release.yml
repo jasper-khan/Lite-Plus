@@ -1,0 +1,161 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.2.2 or v0.2.2-rs.1)
+        required: true
+        type: string
+      prerelease:
+        description: Mark GitHub Release as prerelease
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: helper/go.mod
+          cache-dependency-path: helper/go.sum
+      - name: Test and build Go helper
+        run: |
+          cd helper
+          go test ./...
+          CGO_ENABLED=0 go build -trimpath -o lite-plus-helper .
+      - name: Run Rust test suite
+        env:
+          LITE_HELPER_BIN: ${{ github.workspace }}/helper/lite-plus-helper
+        run: cargo test --locked -- --test-threads=1
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            goos: linux
+            goarch: amd64
+            rust_target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            install_musl: true
+          - name: linux-arm64
+            goos: linux
+            goarch: arm64
+            rust_target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            install_musl: true
+          - name: darwin
+            goos: darwin
+            goarch: "arm64 amd64"
+            rust_target: "aarch64-apple-darwin,x86_64-apple-darwin"
+            runner: macos-latest
+            install_musl: false
+          - name: windows-amd64
+            goos: windows
+            goarch: amd64
+            rust_target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            install_musl: false
+
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install musl-tools
+        if: matrix.install_musl
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: helper/go.mod
+          cache-dependency-path: helper/go.sum
+
+      - name: Build release binaries and bundle
+        shell: bash
+        env:
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          RAW_VER="${TAG_NAME#v}"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [[ "${{ matrix.goos }}" == "darwin" ]]; then
+            bash scripts/build-release.sh --goos darwin --goarch arm64 --rust-target aarch64-apple-darwin --version "${RAW_VER}" --hash "${SHORT_SHA}" --out-dir dist
+            bash scripts/build-release.sh --goos darwin --goarch amd64 --rust-target x86_64-apple-darwin --version "${RAW_VER}" --hash "${SHORT_SHA}" --out-dir dist
+          else
+            bash scripts/build-release.sh \
+              --goos "${{ matrix.goos }}" \
+              --goarch "${{ matrix.goarch }}" \
+              --rust-target "${{ matrix.rust_target }}" \
+              --version "${RAW_VER}" \
+              --hash "${SHORT_SHA}" \
+              --out-dir dist
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: |
+            dist/Lite-Plus-${{ matrix.goos }}-*
+            dist/lite-plus-helper-${{ matrix.goos }}-*
+            dist/Lite-Plus-bundle-${{ matrix.goos }}-*
+            dist/SHA256SUMS-${{ matrix.goos }}-*.txt
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Merge checksums
+        run: |
+          cd release-artifacts
+          cat SHA256SUMS-*.txt | sort -k2 > SHA256SUMS.txt
+          rm -f SHA256SUMS-*.txt
+          ls -lh
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+          IS_PRERELEASE: ${{ inputs.prerelease || false }}
+        run: |
+          if gh release view "$TAG_NAME" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-artifacts/* --repo "${{ github.repository }}" --clobber
+          else
+            EXTRA_ARGS=(--generate-notes)
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG_NAME" release-artifacts/* \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "Lite-Plus ${TAG_NAME}" \
+              "${EXTRA_ARGS[@]}"
+          fi

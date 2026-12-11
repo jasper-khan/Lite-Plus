@@ -1,0 +1,130 @@
+name: CI & Multi-Platform Build
+
+on:
+  push:
+    branches:
+      - rust-rewrite
+      - main
+  pull_request:
+    branches:
+      - rust-rewrite
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install musl-tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: helper/go.mod
+          cache-dependency-path: helper/go.sum
+      - name: Test and build Go helper
+        run: |
+          cd helper
+          go test ./...
+          CGO_ENABLED=0 go build -trimpath -o lite-plus-helper .
+      - name: Run Rust test suite
+        env:
+          LITE_HELPER_BIN: ${{ github.workspace }}/helper/lite-plus-helper
+        run: cargo test --locked -- --test-threads=1
+      - name: Cross-check Linux musl target
+        run: cargo check --locked --target x86_64-unknown-linux-musl --tests
+
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check Windows compilation
+        run: cargo check --locked --all-targets
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            goos: linux
+            goarch: amd64
+            rust_target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            install_musl: true
+          - name: linux-arm64
+            goos: linux
+            goarch: arm64
+            rust_target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            install_musl: true
+          - name: darwin
+            goos: darwin
+            goarch: "arm64 amd64"
+            rust_target: "aarch64-apple-darwin,x86_64-apple-darwin"
+            runner: macos-latest
+            install_musl: false
+          - name: windows-amd64
+            goos: windows
+            goarch: amd64
+            rust_target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            install_musl: false
+
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install musl-tools
+        if: matrix.install_musl
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: helper/go.mod
+          cache-dependency-path: helper/go.sum
+
+      - name: Build deployable binaries and bundle
+        shell: bash
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [[ "${{ matrix.goos }}" == "darwin" ]]; then
+            bash scripts/build-release.sh --goos darwin --goarch arm64 --rust-target aarch64-apple-darwin --version "0.2.2" --hash "${SHORT_SHA}" --out-dir dist
+            bash scripts/build-release.sh --goos darwin --goarch amd64 --rust-target x86_64-apple-darwin --version "0.2.2" --hash "${SHORT_SHA}" --out-dir dist
+          else
+            bash scripts/build-release.sh \
+              --goos "${{ matrix.goos }}" \
+              --goarch "${{ matrix.goarch }}" \
+              --rust-target "${{ matrix.rust_target }}" \
+              --version "0.2.2" \
+              --hash "${SHORT_SHA}" \
+              --out-dir dist
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lite-Plus-${{ matrix.name }}
+          path: |
+            dist/Lite-Plus-${{ matrix.goos }}-*
+            dist/lite-plus-helper-${{ matrix.goos }}-*
+            dist/Lite-Plus-bundle-${{ matrix.goos }}-*
+            dist/SHA256SUMS-${{ matrix.goos }}-*.txt
+          if-no-files-found: error
