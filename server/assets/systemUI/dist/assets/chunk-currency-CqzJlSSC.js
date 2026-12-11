@@ -1,0 +1,1 @@
+const e={CAD:"C$",CA$:"C$",C$:"C$",HKD:"HK$",HK$:"HK$"};function o(t){const n=t.trim().toUpperCase();return e[n]??t}function C(t){const n=t.trim(),r=n.toUpperCase();return r==="CAD"||r==="CA$"||r==="C$"?"CAD":r==="HKD"||r==="HK$"?"HKD":n}export{C as a,o as c};

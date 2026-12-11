@@ -1,0 +1,1 @@
+const t=20,A=5,e=100;function i(n){return typeof n=="number"&&Number.isInteger(n)&&n>=5&&n<=100}function S(n,I=20){const _=typeof n=="string"?Number(n):n;return i(_)?_:I}function r(){return[10,20,50,100]}export{t as ADMIN_LIST_PAGE_SIZE,e as ADMIN_LIST_PAGE_SIZE_MAX,A as ADMIN_LIST_PAGE_SIZE_MIN,r as adminPageSizeOptions,i as isValidAdminPageSize,S as normalizeAdminPageSize};

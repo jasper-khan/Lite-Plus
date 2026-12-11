@@ -1,0 +1,17 @@
+/target/
+/dist/
+/data/
+/backup/
+/.abide/
+/helper/lite-plus-helper
+/helper/lite-plus-helper.exe
+*.db
+*.db-shm
+*.db-wal
+lite-instance.key
+**/data/lite-instance.key
+.env
+*.bak
+*.swp
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1 @@
+import{eQ as e,dV as a,cc as s}from"./entry-index-de2mcGKE.js";function n(){const t=e();return a.jsx(s,{spacing:2.5,className:"p-0 md:p-4",sx:{width:"100%",minWidth:0},"data-admin-route-pending":t?void 0:"true",children:t})}export{n as default};

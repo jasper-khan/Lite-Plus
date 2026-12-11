@@ -1,0 +1,1 @@
+import{ed as e}from"./entry-index-de2mcGKE.js";const a=e.createContext(null);let t=null;function s(n){t=n}const r={enabled:!0,mcpEnabled:!0,loading:!0,ensureEnabled:()=>!0,ensureMCPEnabled:()=>!0};function o(){return e.useContext(a)??t}function m(){return o()??r}export{a as R,m as a,s as r,o as u};

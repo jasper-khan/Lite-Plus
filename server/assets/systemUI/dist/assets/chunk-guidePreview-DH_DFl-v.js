@@ -1,0 +1,1 @@
+function e(){return typeof window>"u"?!1:new URLSearchParams(window.location.search).get("preview")==="1"}function i(){return typeof window>"u"?!1:new URLSearchParams(window.location.search).get("previewUpdate")==="1"}export{i as a,e as i};
