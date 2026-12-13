@@ -506,7 +506,7 @@ impl ExternalPool {
             Order::Asc => "ASC",
             Order::Desc => "DESC",
         };
-        let mut pts = match self {
+        let pts = match self {
             Self::MySql(p) => {
                 let mut sql = format!(
                     "SELECT metric_name, entity_id, ts_nano, value, tags, labels, created_at
@@ -516,13 +516,38 @@ impl ExternalPool {
                 if !q.entity_id.trim().is_empty() {
                     sql.push_str(" AND entity_id = ?");
                 }
+                for k in q.tags.keys() {
+                    let escaped = k.replace('\\', "\\\\").replace('"', "\\\"").replace('\'', "''");
+                    sql.push_str(&format!(
+                        " AND JSON_UNQUOTE(JSON_EXTRACT(tags, '$.\"{escaped}\"')) = ?"
+                    ));
+                }
                 sql.push_str(&format!(" ORDER BY ts_nano {dir}, entity_id ASC"));
+                if q.limit > 0 {
+                    sql.push_str(" LIMIT ?");
+                    if q.offset > 0 {
+                        sql.push_str(" OFFSET ?");
+                    }
+                } else if q.offset > 0 {
+                    sql.push_str(" LIMIT 18446744073709551615 OFFSET ?");
+                }
                 let mut query = sqlx::query(&sql)
                     .bind(&q.metric_name)
                     .bind(start_nano)
                     .bind(end_nano);
                 if !q.entity_id.trim().is_empty() {
                     query = query.bind(&q.entity_id);
+                }
+                for v in q.tags.values() {
+                    query = query.bind(v);
+                }
+                if q.limit > 0 {
+                    query = query.bind(q.limit as u64);
+                    if q.offset > 0 {
+                        query = query.bind(q.offset as u64);
+                    }
+                } else if q.offset > 0 {
+                    query = query.bind(q.offset as u64);
                 }
                 let rows = query.fetch_all(p).await.map_err(|e| e.to_string())?;
                 let mut out = Vec::with_capacity(rows.len());
@@ -542,21 +567,44 @@ impl ExternalPool {
                 out
             }
             Self::Postgres(p) => {
+                let mut idx = 4usize;
                 let mut sql = format!(
                     "SELECT metric_name, entity_id, ts_nano, value, tags, labels, created_at
                      FROM {} WHERE metric_name = $1 AND ts_nano >= $2 AND ts_nano <= $3",
                     t.points
                 );
                 if !q.entity_id.trim().is_empty() {
-                    sql.push_str(" AND entity_id = $4");
+                    sql.push_str(&format!(" AND entity_id = ${idx}"));
+                    idx += 1;
+                }
+                for k in q.tags.keys() {
+                    let escaped = k.replace('\'', "''");
+                    sql.push_str(&format!(" AND tags->>'{escaped}' = ${idx}"));
+                    idx += 1;
                 }
                 sql.push_str(&format!(" ORDER BY ts_nano {dir}, entity_id ASC"));
+                if q.limit > 0 {
+                    sql.push_str(&format!(" LIMIT ${idx}"));
+                    idx += 1;
+                }
+                if q.offset > 0 {
+                    sql.push_str(&format!(" OFFSET ${idx}"));
+                }
                 let mut query = sqlx::query(&sql)
                     .bind(&q.metric_name)
                     .bind(start_nano)
                     .bind(end_nano);
                 if !q.entity_id.trim().is_empty() {
                     query = query.bind(&q.entity_id);
+                }
+                for v in q.tags.values() {
+                    query = query.bind(v);
+                }
+                if q.limit > 0 {
+                    query = query.bind(q.limit as i64);
+                }
+                if q.offset > 0 {
+                    query = query.bind(q.offset as i64);
                 }
                 let rows = query.fetch_all(p).await.map_err(|e| e.to_string())?;
                 let mut out = Vec::with_capacity(rows.len());
@@ -576,20 +624,6 @@ impl ExternalPool {
                 out
             }
         };
-
-        if !q.tags.is_empty() {
-            pts.retain(|pt| q.tags.iter().all(|(k, v)| pt.tags.get(k) == Some(v)));
-        }
-        if q.offset > 0 {
-            if q.offset >= pts.len() {
-                pts.clear();
-            } else {
-                pts.drain(..q.offset);
-            }
-        }
-        if q.limit > 0 && pts.len() > q.limit {
-            pts.truncate(q.limit);
-        }
         Ok(pts)
     }
 
@@ -1559,39 +1593,45 @@ impl ExternalPool {
     pub async fn delete_entity(&self, t: &TableNames, entity_id: &str) -> Result<u64, String> {
         match self {
             Self::MySql(p) => {
+                let mut tx = p.begin().await.map_err(|e| e.to_string())?;
                 let r1 = sqlx::query(&format!("DELETE FROM {} WHERE entity_id = ?", t.points))
                     .bind(entity_id)
-                    .execute(p)
+                    .execute(&mut *tx)
                     .await
                     .map_err(|e| e.to_string())?;
                 let r2 = sqlx::query(&format!("DELETE FROM {} WHERE entity_id = ?", t.rollups))
                     .bind(entity_id)
-                    .execute(p)
+                    .execute(&mut *tx)
                     .await
                     .map_err(|e| e.to_string())?;
+                tx.commit().await.map_err(|e| e.to_string())?;
                 Ok(r1.rows_affected() + r2.rows_affected())
             }
             Self::Postgres(p) => {
+                let mut tx = p.begin().await.map_err(|e| e.to_string())?;
                 let r1 = sqlx::query(&format!("DELETE FROM {} WHERE entity_id = $1", t.points))
                     .bind(entity_id)
-                    .execute(p)
+                    .execute(&mut *tx)
                     .await
                     .map_err(|e| e.to_string())?;
                 let r2 = sqlx::query(&format!("DELETE FROM {} WHERE entity_id = $1", t.rollups))
                     .bind(entity_id)
-                    .execute(p)
+                    .execute(&mut *tx)
                     .await
                     .map_err(|e| e.to_string())?;
+                tx.commit().await.map_err(|e| e.to_string())?;
                 Ok(r1.rows_affected() + r2.rows_affected())
             }
         }
     }
 
     pub async fn delete_series(&self, t: &TableNames, q: &Query) -> Result<u64, String> {
+        let metric_wide = q.entity_id.trim().is_empty() && q.tags.is_empty();
         let mut total = 0u64;
-        for table in [&t.points, &t.rollups] {
-            match self {
-                Self::MySql(p) => {
+        match self {
+            Self::MySql(p) => {
+                let mut tx = p.begin().await.map_err(|e| e.to_string())?;
+                for table in [&t.points, &t.rollups] {
                     let mut conds = vec!["metric_name = ?".to_string()];
                     if !q.entity_id.trim().is_empty() {
                         conds.push("entity_id = ?".to_string());
@@ -1608,10 +1648,24 @@ impl ExternalPool {
                     for v in q.tags.values() {
                         query = query.bind(v);
                     }
-                    let r = query.execute(p).await.map_err(|e| e.to_string())?;
+                    let r = query.execute(&mut *tx).await.map_err(|e| e.to_string())?;
                     total += r.rows_affected();
                 }
-                Self::Postgres(p) => {
+                if metric_wide {
+                    sqlx::query(&format!(
+                        "DELETE FROM {} WHERE metric_name = ?",
+                        t.watermarks
+                    ))
+                    .bind(&q.metric_name)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+                tx.commit().await.map_err(|e| e.to_string())?;
+            }
+            Self::Postgres(p) => {
+                let mut tx = p.begin().await.map_err(|e| e.to_string())?;
+                for table in [&t.points, &t.rollups] {
                     let mut idx = 1usize;
                     let mut conds = vec![format!("metric_name = ${idx}")];
                     idx += 1;
@@ -1632,9 +1686,20 @@ impl ExternalPool {
                     for v in q.tags.values() {
                         query = query.bind(v);
                     }
-                    let r = query.execute(p).await.map_err(|e| e.to_string())?;
+                    let r = query.execute(&mut *tx).await.map_err(|e| e.to_string())?;
                     total += r.rows_affected();
                 }
+                if metric_wide {
+                    sqlx::query(&format!(
+                        "DELETE FROM {} WHERE metric_name = $1",
+                        t.watermarks
+                    ))
+                    .bind(&q.metric_name)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                }
+                tx.commit().await.map_err(|e| e.to_string())?;
             }
         }
         Ok(total)

@@ -285,9 +285,26 @@ fn clean_abs(p: &Path) -> PathBuf {
     out
 }
 
+pub fn configured_database_within(db_path: &Path, data_dir: &Path, working_dir: &Path) -> bool {
+    let raw = db_path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return true;
+    }
+    path_within_data(&raw, data_dir, working_dir)
+}
+
 pub async fn prepare_and_launch(
     target_version: &str,
     version_hash: &str,
+) -> Result<UpdateResult, String> {
+    prepare_and_launch_with_context(target_version, version_hash, None, None).await
+}
+
+pub async fn prepare_and_launch_with_context(
+    target_version: &str,
+    version_hash: &str,
+    active_listen: Option<&str>,
+    configured_db: Option<&Path>,
 ) -> Result<UpdateResult, String> {
     let _guard = PREPARE_MU.lock().await;
     let ver = target_version.trim();
@@ -300,6 +317,12 @@ pub async fn prepare_and_launch(
         return Err(format!("self update is unavailable: {}", capability.reason));
     }
     let (executable, data_dir) = managed_paths()?;
+    if let Some(db_path) = configured_db {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        if !configured_database_within(db_path, &data_dir, &cwd) {
+            return Err("self update is unavailable: unsupported_layout".to_string());
+        }
+    }
     let exec_dir = executable
         .parent()
         .ok_or_else(|| "cannot resolve executable directory".to_string())?;
@@ -320,7 +343,7 @@ pub async fn prepare_and_launch(
         }
     }
 
-    let health_url = local_health_url()?;
+    let health_url = local_health_url_for(active_listen)?;
     let job_id = hex::encode(random::random_bytes(6));
     let update_root = exec_dir.join(UPDATE_ROOT_NAME);
     let job_root = update_root.join("jobs").join(&job_id);
@@ -1377,23 +1400,52 @@ fn has_detached_helper_launcher() -> bool {
         .any(|n| has_binary(n))
 }
 
-fn local_health_url() -> Result<String, String> {
-    let listen = {
-        let e = first_env(&["LITE_LISTEN"]);
-        if e.is_empty() {
-            "0.0.0.0:28777".to_string()
-        } else {
-            e
-        }
-    };
+pub fn local_health_url_for(active_listen: Option<&str>) -> Result<String, String> {
+    let listen = active_listen
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            let e = first_env(&["LITE_LISTEN"]);
+            if e.is_empty() {
+                "0.0.0.0:28777".to_string()
+            } else {
+                e
+            }
+        });
     let (host, port) = listen
         .rsplit_once(':')
         .ok_or_else(|| format!("unsupported listen address {listen:?}"))?;
-    let h = match host {
-        "" | "0.0.0.0" => "127.0.0.1",
-        "::" | "[::]" => "[::1]",
-        other => other,
+    let port_num: u16 = port
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| format!("unsupported listen address {listen:?}"))?;
+    let trimmed_host = host.trim();
+    let unbracketed = trimmed_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed_host);
+    let h = match unbracketed {
+        "" | "0.0.0.0" | "*" => "127.0.0.1".to_string(),
+        "::" => "[::1]".to_string(),
+        "localhost" => "127.0.0.1".to_string(),
+        other => match other.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(v4)) if v4.is_loopback() => v4.to_string(),
+            Ok(std::net::IpAddr::V6(v6)) if v6.is_loopback() => format!("[{v6}]"),
+            _ => {
+                return Err(format!(
+                    "listen address {listen:?} cannot be reached through an approved loopback health check"
+                ));
+            }
+        },
     };
     let _ = SystemTime::now();
-    Ok(format!("http://{h}:{port}/api/version"))
+    Ok(format!("http://{h}:{port_num}/api/version"))
+}
+
+#[allow(dead_code)]
+fn local_health_url() -> Result<String, String> {
+    local_health_url_for(None)
 }

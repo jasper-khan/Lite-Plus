@@ -33,6 +33,8 @@ lettre = { version = "0.11", default-features = false, features = ["tokio1-rustl
 maxminddb = "0.24"
 mime_guess = "2"
 p256 = { version = "0.13", features = ["ecdsa"] }
+p384 = { version = "0.13", features = ["ecdsa"] }
+p521 = { version = "0.13", features = ["ecdsa"] }
 percent-encoding = "2"
 qrcode = "0.14"
 rand = "0.8"

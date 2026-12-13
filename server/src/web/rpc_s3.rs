@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,14 +26,15 @@ use crate::database::return_route::{
     ReturnRouteTaskBatchEdit, ReturnRouteTaskQuery, ReturnRouteTemplate,
     ReturnRouteTemplateBatchEdit,
 };
-use crate::database::trafficledger::{beijing_day, billable_usage, Usage};
+use crate::database::trafficledger::{billable_usage, Usage};
 use crate::protocol::v2;
 use crate::rpc::{
     ContextMeta, JsonRpcError, JsonRpcRequest, INTERNAL_ERROR, INVALID_PARAMS, NOT_FOUND,
     ROLE_ADMIN,
 };
 use crate::utils::message_sender::{EventMessage, MessageSenderProviderRow, MessageSenderService};
-use crate::web::jsonrpc::deny_api_key;
+use crate::utils::timeutil;
+use crate::web::jsonrpc::{deny_api_key, load_dashboard_timezone};
 use crate::web::state::AppState;
 
 fn is_admin(meta: &ContextMeta) -> bool {
@@ -2488,10 +2489,8 @@ pub struct DashboardAlertSummaries {
     pub billing: DashboardAlertSummary,
 }
 
-fn same_dashboard_day(left: DateTime<Utc>, right: DateTime<Utc>) -> bool {
-    let l = beijing_day(left);
-    let r = beijing_day(right);
-    l.year() == r.year() && l.month() == r.month() && l.day() == r.day()
+fn same_dashboard_day(tz: chrono_tz::Tz, left: DateTime<Utc>, right: DateTime<Utc>) -> bool {
+    timeutil::same_day_in(tz, left, right)
 }
 
 fn set_dashboard_latest(
@@ -2646,6 +2645,7 @@ fn build_dashboard_offline_alerts(
             };
         }
     };
+    let tz = load_dashboard_timezone(state);
     let online: HashSet<String> = state.agent_hub.get_all_online_uuids().into_iter().collect();
     let mut result = DashboardAlertSummary::default();
     for noti in rows {
@@ -2657,7 +2657,7 @@ fn build_dashboard_offline_alerts(
         };
         if online.contains(&noti.client) {
             if let Some(last) = noti.last_notified {
-                if same_dashboard_day(last, now) {
+                if same_dashboard_day(tz, last, now) {
                     result.recovered_today += 1;
                 }
             }
@@ -2712,6 +2712,7 @@ fn build_dashboard_latency_alerts(
         .map(|t| (t.id, t.name))
         .collect();
 
+    let tz = load_dashboard_timezone(state);
     let mut result = DashboardAlertSummary::default();
     let mut affected = HashSet::new();
     for noti in rows {
@@ -2757,7 +2758,7 @@ fn build_dashboard_latency_alerts(
             }
         } else if noti.loss_enabled {
             if let Some(last) = noti.last_notified {
-                if same_dashboard_day(last, now) {
+                if same_dashboard_day(tz, last, now) {
                     result.recovered_today += 1;
                 }
             }
@@ -2794,7 +2795,7 @@ fn build_dashboard_latency_alerts(
             }
         } else if noti.latency_enabled {
             if let Some(last) = noti.latency_last_notified {
-                if same_dashboard_day(last, now) {
+                if same_dashboard_day(tz, last, now) {
                     result.recovered_today += 1;
                 }
             }
@@ -2949,8 +2950,9 @@ fn build_dashboard_return_route_alerts(
         Err(e) => result.error = e,
     }
 
-    let day_start = beijing_day(now).with_timezone(&Utc);
-    let day_end = (beijing_day(now) + ChronoDuration::days(1)).with_timezone(&Utc);
+    let tz = load_dashboard_timezone(state);
+    let day_start = timeutil::day_start_utc_in(tz, now);
+    let day_end = timeutil::add_days_in(tz, day_start, 1);
     match state.return_route.query_events(ReturnRouteEventQuery {
         page: 1,
         page_size: 1,

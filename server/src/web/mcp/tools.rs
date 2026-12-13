@@ -520,7 +520,9 @@ impl McpService {
             return Err("command is too long".to_string());
         }
         let timeout_secs = duration_secs_arg(args, "timeout_seconds", DEFAULT_EXEC_TIMEOUT_SECS);
-        let mut deadline = now + ChronoDuration::seconds(timeout_secs);
+        let mut deadline = ChronoDuration::try_seconds(timeout_secs)
+            .and_then(|d| now.checked_add_signed(d))
+            .unwrap_or(lease.expires_at);
         if deadline > lease.expires_at {
             deadline = lease.expires_at;
         }

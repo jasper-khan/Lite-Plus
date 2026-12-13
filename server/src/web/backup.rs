@@ -16,7 +16,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::database::accounts::AccountService;
-use crate::utils::{instancekey, log, random};
+use crate::utils::{instancekey, log, random, secretcrypt};
 use crate::web::auth::respond_error;
 use crate::web::state::AppState;
 
@@ -559,16 +559,18 @@ struct RestoreJournal {
 
 /// Called BEFORE opening `lite.db` / `metrics.db` on startup.
 /// If `<data_dir>/backup.zip` exists, validates, extracts into a staging directory,
-/// validates SQLite quick_check on `lite.db` (and `metrics.db` if present),
-/// and swaps `<data_dir>` atomically while leaving a pending marker until `commit_pending_restore`.
+/// validates SQLite quick_check + instance-key secret decryption on `lite.db`
+/// (and `metrics.db` if present), aligns custom database filename when configured,
+/// and swaps `<data_dir>` while leaving a pending marker until `commit_pending_restore`.
 pub fn apply_pending_backup_restore(data_dir: &Path) -> Result<bool, String> {
-    let abs_data = if data_dir.is_absolute() {
-        data_dir.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|e| e.to_string())?
-            .join(data_dir)
-    };
+    apply_pending_backup_restore_for_db(data_dir, None)
+}
+
+pub fn apply_pending_backup_restore_for_db(
+    data_dir: &Path,
+    configured_db: Option<&Path>,
+) -> Result<bool, String> {
+    let abs_data = resolve_abs_dir(data_dir)?;
     let parent = abs_data
         .parent()
         .ok_or_else(|| "resolve data dir parent".to_string())?;
@@ -580,21 +582,8 @@ pub fn apply_pending_backup_restore(data_dir: &Path) -> Result<bool, String> {
         if committed_marker.exists() {
             let _ = fs::remove_file(&pending_marker);
             let _ = fs::remove_file(&committed_marker);
-        } else if let Ok(bytes) = fs::read(&pending_marker) {
-            if let Ok(journal) = serde_json::from_slice::<RestoreJournal>(&bytes) {
-                let prev_dir = parent.join(&journal.previous_dir);
-                if prev_dir.exists() {
-                    let _ = fs::remove_dir_all(&abs_data);
-                    let _ = fs::rename(&prev_dir, &abs_data);
-                    let broken = abs_data.join("backup.zip");
-                    let retired = abs_data.join(format!(
-                        "backup.interrupted-{}.zip",
-                        Utc::now().format("%Y%m%d-%H%M%S")
-                    ));
-                    let _ = fs::rename(&broken, &retired);
-                }
-            }
-            let _ = fs::remove_file(&pending_marker);
+        } else {
+            let _ = rollback_pending_restore_inner(&abs_data, parent, true);
         }
     }
 
@@ -605,7 +594,10 @@ pub fn apply_pending_backup_restore(data_dir: &Path) -> Result<bool, String> {
 
     log::info(
         "restore",
-        &format!("Detected staged backup archive at {}, validating...", backup_zip.display()),
+        &format!(
+            "Detected staged backup archive at {}, validating...",
+            backup_zip.display()
+        ),
     );
     validate_archive(&backup_zip)?;
 
@@ -617,6 +609,11 @@ pub fn apply_pending_backup_restore(data_dir: &Path) -> Result<bool, String> {
 
     let extract_res = extract_and_validate_backup(&backup_zip, &stage_dir);
     if let Err(e) = extract_res {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(e);
+    }
+
+    if let Err(e) = align_staged_main_database(&stage_dir, configured_db) {
         let _ = fs::remove_dir_all(&stage_dir);
         return Err(e);
     }
@@ -633,19 +630,255 @@ pub fn apply_pending_backup_restore(data_dir: &Path) -> Result<bool, String> {
     let j_bytes = serde_json::to_vec(&journal).map_err(|e| e.to_string())?;
     fs::write(&pending_marker, j_bytes).map_err(|e| format!("write restore journal: {e}"))?;
 
-    // Swap data_dir -> prev_dir, stage_dir -> data_dir
+    // Swap data_dir -> prev_dir, stage_dir -> data_dir (with EBUSY/EXDEV bind-mount fallback)
     if abs_data.exists() {
-        fs::rename(&abs_data, &prev_dir).map_err(|e| format!("move current data aside: {e}"))?;
+        if let Err(e) = relocate_directory(&abs_data, &prev_dir) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            let _ = fs::remove_file(&pending_marker);
+            return Err(format!("move current data aside: {e}"));
+        }
     }
-    if let Err(e) = fs::rename(&stage_dir, &abs_data) {
-        let _ = fs::rename(&prev_dir, &abs_data);
+    if let Err(e) = relocate_directory(&stage_dir, &abs_data) {
+        let _ = relocate_directory(&prev_dir, &abs_data);
+        let _ = fs::remove_dir_all(&stage_dir);
         let _ = fs::remove_file(&pending_marker);
         return Err(format!("activate restored data directory: {e}"));
     }
     let _ = fs::remove_file(abs_data.join("backup.zip"));
     instancekey::reload();
-    log::info("restore", "Staged backup activated; pending startup verification");
+    log::info(
+        "restore",
+        "Staged backup activated; pending startup verification",
+    );
     Ok(true)
+}
+
+pub fn rollback_pending_restore(data_dir: &Path) -> Result<bool, String> {
+    let abs_data = resolve_abs_dir(data_dir)?;
+    let Some(parent) = abs_data.parent() else {
+        return Ok(false);
+    };
+    rollback_pending_restore_inner(&abs_data, parent, false)
+}
+
+fn rollback_pending_restore_inner(
+    abs_data: &Path,
+    parent: &Path,
+    retire_interrupted_zip: bool,
+) -> Result<bool, String> {
+    let pending_marker = parent.join(RESTORE_PENDING_MARKER);
+    if !pending_marker.exists() {
+        return Ok(false);
+    }
+    let bytes = fs::read(&pending_marker).map_err(|e| format!("read restore journal: {e}"))?;
+    let journal: RestoreJournal =
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse restore journal: {e}"))?;
+    if !valid_restore_dir_name(&journal.previous_dir, ".lite-restore-old-") {
+        let _ = fs::remove_file(&pending_marker);
+        return Err(format!(
+            "invalid restore journal previous_dir {:?}",
+            journal.previous_dir
+        ));
+    }
+    let expected_data_name = abs_data
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data");
+    if journal.data_dir != expected_data_name {
+        let _ = fs::remove_file(&pending_marker);
+        return Err(format!(
+            "restore journal data_dir {:?} does not match {:?}",
+            journal.data_dir, expected_data_name
+        ));
+    }
+    let prev_dir = parent.join(&journal.previous_dir);
+    let mut rolled_back = false;
+    if prev_dir.exists() {
+        clear_or_remove_dir(abs_data)?;
+        relocate_directory(&prev_dir, abs_data)?;
+        if retire_interrupted_zip {
+            let broken = abs_data.join("backup.zip");
+            if broken.exists() {
+                let retired = abs_data.join(format!(
+                    "backup.interrupted-{}.zip",
+                    Utc::now().format("%Y%m%d-%H%M%S")
+                ));
+                let _ = fs::rename(&broken, &retired);
+            }
+        }
+        rolled_back = true;
+    }
+    if valid_restore_dir_name(&journal.stage_dir, ".lite-restore-") {
+        let _ = fs::remove_dir_all(parent.join(&journal.stage_dir));
+    }
+    let _ = fs::remove_file(&pending_marker);
+    let _ = fs::remove_file(parent.join(RESTORE_COMMITTED_MARKER));
+    instancekey::reload();
+    Ok(rolled_back)
+}
+
+fn resolve_abs_dir(data_dir: &Path) -> Result<PathBuf, String> {
+    if data_dir.is_absolute() {
+        Ok(data_dir.to_path_buf())
+    } else {
+        Ok(std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(data_dir))
+    }
+}
+
+fn valid_restore_dir_name(name: &str, prefix: &str) -> bool {
+    !name.is_empty()
+        && name.starts_with(prefix)
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+}
+
+fn align_staged_main_database(
+    stage_dir: &Path,
+    configured_db: Option<&Path>,
+) -> Result<(), String> {
+    let Some(db_path) = configured_db else {
+        return Ok(());
+    };
+    let Some(target_name) = db_path.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    if target_name.is_empty() || target_name == "lite.db" {
+        return Ok(());
+    }
+    let src_main = stage_dir.join("lite.db");
+    let dst_main = stage_dir.join(target_name);
+    if !src_main.exists() || dst_main.exists() {
+        return Ok(());
+    }
+    fs::rename(&src_main, &dst_main)
+        .map_err(|e| format!("align restored database lite.db -> {target_name}: {e}"))?;
+    for suffix in ["-wal", "-shm"] {
+        let src_side = stage_dir.join(format!("lite.db{suffix}"));
+        let dst_side = stage_dir.join(format!("{target_name}{suffix}"));
+        if src_side.exists() && !dst_side.exists() {
+            fs::rename(&src_side, &dst_side)
+                .map_err(|e| format!("align restored database sidecar {suffix}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn should_fallback_directory_move(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if let Some(code) = err.raw_os_error() {
+        if matches!(code, libc::EBUSY | libc::EXDEV | libc::EEXIST | libc::ENOTEMPTY | libc::EACCES)
+        {
+            return true;
+        }
+    }
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+    ) {
+        return true;
+    }
+    let msg = err.to_string().to_ascii_lowercase();
+    msg.contains("busy")
+        || msg.contains("cross-device")
+        || msg.contains("not empty")
+        || msg.contains("already exists")
+        || msg.contains("cannot replace")
+}
+
+/// Moves directory contents from `src` to `dst`, falling back to per-entry moves/copies
+/// when `fs::rename` fails on Docker bind-mounted directories (EBUSY / EXDEV).
+pub fn relocate_directory(src: &Path, dst: &Path) -> Result<(), String> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(err) if should_fallback_directory_move(&err) => {
+            fs::create_dir_all(dst)
+                .map_err(|e| format!("create relocate target {}: {e}", dst.display()))?;
+            let entries = fs::read_dir(src)
+                .map_err(|e| format!("read relocate source {}: {e}", src.display()))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let from = entry.path();
+                let to = dst.join(entry.file_name());
+                move_path_fallback(&from, &to)?;
+            }
+            let _ = fs::remove_dir(src);
+            Ok(())
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn clear_or_remove_dir(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    if fs::remove_dir_all(dir).is_ok() {
+        return Ok(());
+    }
+    // Bind mount point cannot be removed itself; remove every child inside it instead.
+    let entries = fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let p = entry.path();
+        let meta = fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
+        if meta.is_dir() {
+            fs::remove_dir_all(&p).map_err(|e| e.to_string())?;
+        } else {
+            fs::remove_file(&p).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn move_path_fallback(src: &Path, dst: &Path) -> Result<(), String> {
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    copy_path_preserving_symlinks(src, dst)?;
+    let meta = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        fs::remove_dir_all(src).map_err(|e| e.to_string())?;
+    } else {
+        fs::remove_file(src).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn copy_path_preserving_symlinks(src: &Path, dst: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(src).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, dst).map_err(|e| e.to_string())?;
+        }
+        #[cfg(windows)]
+        {
+            if target.is_dir() {
+                std::os::windows::fs::symlink_dir(&target, dst).map_err(|e| e.to_string())?;
+            } else {
+                std::os::windows::fs::symlink_file(&target, dst).map_err(|e| e.to_string())?;
+            }
+        }
+        return Ok(());
+    }
+    if meta.is_dir() {
+        fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+        for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            copy_path_preserving_symlinks(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    if let Some(p) = dst.parent() {
+        fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    fs::copy(src, dst).map_err(|e| e.to_string())?;
+    let _ = fs::set_permissions(dst, meta.permissions());
+    Ok(())
 }
 
 pub fn has_pending_restore(data_dir: &Path) -> bool {
@@ -749,9 +982,67 @@ pub fn extract_and_validate_backup_with_limit(
     }
 
     validate_restored_sqlite(&stage_dir.join("lite.db"), "lite.db")?;
+    validate_staged_backup_secrets(stage_dir, &stage_dir.join("lite.db"))?;
     let metrics_db = stage_dir.join("metrics.db");
     if metrics_db.exists() {
         validate_restored_sqlite(&metrics_db, "metrics.db")?;
+    }
+    Ok(())
+}
+
+/// Validates that any `enc:v1:` encrypted 2FA secrets in the staged `lite.db`
+/// can be decrypted with the staged (or active) `lite-instance.key`, matching Go
+/// `dbcore/restore_key.go:validateStagedBackupSecrets`.
+fn validate_staged_backup_secrets(stage_dir: &Path, db_path: &Path) -> Result<(), String> {
+    let staged_key_path = stage_dir.join(instancekey::FILE_NAME);
+    let staged_key = if staged_key_path.exists() {
+        let encoded = instancekey::read_encoded_from(&staged_key_path)
+            .map_err(|e| format!("invalid staged instance key: {e}"))?;
+        Some(instancekey::decode_encoded(&encoded)?)
+    } else {
+        None
+    };
+
+    let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("open restored lite.db for secret validation: {e}"))?;
+    let has_users: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='users')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if !has_users {
+        return Ok(());
+    }
+    let mut stmt = match conn.prepare("SELECT two_factor FROM users WHERE two_factor LIKE 'enc:v1:%'")
+    {
+        Ok(s) => s,
+        Err(_) => return Ok(()),
+    };
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| format!("query restored encrypted secrets: {e}"))?;
+    let mut encrypted = Vec::new();
+    for row in rows {
+        let val = row.map_err(|e| format!("read restored encrypted secret: {e}"))?;
+        if let Some(rest) = val.strip_prefix(secretcrypt::PREFIX) {
+            encrypted.push(rest.to_string());
+        }
+    }
+    if encrypted.is_empty() {
+        return Ok(());
+    }
+    let key = match staged_key {
+        Some(k) => k,
+        None => instancekey::load().map_err(|_| {
+            "backup instance key does not match the restored database".to_string()
+        })?,
+    };
+    for rest in &encrypted {
+        if secretcrypt::decrypt_with_key(rest, &key).is_err() {
+            return Err("backup instance key does not match the restored database".to_string());
+        }
     }
     Ok(())
 }

@@ -13,7 +13,7 @@ use image::imageops::FilterType;
 use image::ImageReader;
 use regex::Regex;
 use rust_embed::Embed;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -36,6 +36,180 @@ pub const LEGACY_LITE_THEME: &str = "lite-theme-default";
 pub const LANGUAGE_COOKIE_NAME: &str = "language";
 pub const THEME_MANIFEST_FILE: &str = "Lite-theme.json";
 pub const LEGACY_THEME_MANIFEST_FILE: &str = "komari-theme.json";
+
+const THEME_SERVER_UUID_PLACEHOLDER: &str = "{uuid}";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeNavigation {
+    pub server_detail_template: String,
+    pub server_network_template: String,
+    pub ping_task_parameter: String,
+}
+
+#[derive(Deserialize)]
+struct ThemeNavigationManifest {
+    #[serde(default)]
+    navigation: ThemeNavigationManifestInner,
+}
+
+#[derive(Default, Deserialize)]
+struct ThemeNavigationManifestInner {
+    #[serde(default)]
+    server_detail: String,
+    #[serde(default)]
+    server_network: String,
+    #[serde(default)]
+    ping_task_parameter: String,
+}
+
+pub fn active_theme_navigation(data_dir: &Path, cfg: &ConfigStore) -> ThemeNavigation {
+    let theme_id = cfg.get_string_no_write(config::THEME_KEY, DEFAULT_THEME);
+    let trimmed = theme_id.trim();
+    if valid_theme_id(trimmed) {
+        let base = data_dir.join("theme").join(trimmed);
+        for name in theme_manifest_names() {
+            if let Ok(bytes) = fs::read(base.join(name)) {
+                if let Some(nav) = parse_theme_navigation(&bytes) {
+                    return nav;
+                }
+            }
+        }
+    }
+    bundled_theme_navigation(trimmed)
+}
+
+pub fn parse_theme_navigation(data: &[u8]) -> Option<ThemeNavigation> {
+    let manifest: ThemeNavigationManifest = serde_json::from_slice(data).ok()?;
+    let detail = manifest.navigation.server_detail.trim().to_string();
+    if !valid_theme_server_route_template(&detail, false) {
+        return None;
+    }
+    let mut network = manifest.navigation.server_network.trim().to_string();
+    if !network.is_empty() && !valid_theme_server_route_template(&network, true) {
+        network.clear();
+    }
+    let mut ping_param = manifest.navigation.ping_task_parameter.trim().to_string();
+    if !ping_param.is_empty() && !valid_theme_query_parameter(&ping_param) {
+        ping_param.clear();
+    }
+    Some(ThemeNavigation {
+        server_detail_template: detail,
+        server_network_template: network,
+        ping_task_parameter: ping_param,
+    })
+}
+
+pub fn bundled_theme_navigation(theme_id: &str) -> ThemeNavigation {
+    match theme_id.trim() {
+        DEFAULT_THEME | LEGACY_PUBLIC_THEME => ThemeNavigation {
+            server_detail_template: "/server/{uuid}".to_string(),
+            server_network_template: "/server/{uuid}?view=network".to_string(),
+            ping_task_parameter: "ping_task".to_string(),
+        },
+        _ => ThemeNavigation {
+            server_detail_template: "/instance/{uuid}".to_string(),
+            server_network_template: String::new(),
+            ping_task_parameter: String::new(),
+        },
+    }
+}
+
+const PATH_ESCAPE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+impl ThemeNavigation {
+    pub fn server_detail_url(&self, uuid: &str, task_id: u64) -> String {
+        self.server_url(&self.server_detail_template, uuid, task_id)
+    }
+
+    fn server_url(&self, template: &str, uuid: &str, task_id: u64) -> String {
+        if !valid_theme_server_route_template(template, true) || uuid.trim().is_empty() {
+            return "/".to_string();
+        }
+        let escaped_uuid = percent_encoding::utf8_percent_encode(uuid, PATH_ESCAPE_SET).to_string();
+        let target = template.replacen(THEME_SERVER_UUID_PLACEHOLDER, &escaped_uuid, 1);
+        let Ok(mut parsed) = url::Url::parse(&format!("http://lite.local{target}")) else {
+            return "/".to_string();
+        };
+        if task_id > 0 && valid_theme_query_parameter(&self.ping_task_parameter) {
+            let mut pairs: Vec<(String, String)> = parsed
+                .query_pairs()
+                .filter(|(k, _)| k != self.ping_task_parameter.as_str())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            pairs.push((self.ping_task_parameter.clone(), task_id.to_string()));
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            let encoded = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(pairs)
+                .finish();
+            parsed.set_query(if encoded.is_empty() {
+                None
+            } else {
+                Some(&encoded)
+            });
+        }
+        let mut out = parsed.path().to_string();
+        if let Some(q) = parsed.query() {
+            if !q.is_empty() {
+                out.push('?');
+                out.push_str(q);
+            }
+        }
+        out
+    }
+}
+
+fn valid_theme_server_route_template(template: &str, allow_query: bool) -> bool {
+    if template.matches(THEME_SERVER_UUID_PLACEHOLDER).count() != 1 || template.contains('\\') {
+        return false;
+    }
+    let probe = template.replacen(THEME_SERVER_UUID_PLACEHOLDER, "node", 1);
+    if probe.contains('{') || probe.contains('}') {
+        return false;
+    }
+    if !probe.starts_with('/') || probe.starts_with("//") {
+        return false;
+    }
+    if probe.contains('#') {
+        return false;
+    }
+    let (path_part, query_part) = match probe.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (probe.as_str(), None),
+    };
+    if !allow_query && query_part.is_some() {
+        return false;
+    }
+    clean_posix_path(path_part) == path_part
+}
+
+fn clean_posix_path(p: &str) -> String {
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segs.pop();
+            }
+            s => segs.push(s),
+        }
+    }
+    if segs.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", segs.join("/"))
+    }
+}
+
+fn valid_theme_query_parameter(parameter: &str) -> bool {
+    !parameter.is_empty()
+        && parameter
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
 
 const THEME_BUNDLE_MIGRATION_KEY: &str = "theme_bundle_migration_v1";
 const CURRENT_THEME_BUNDLE_MIGRATION: i64 = 12;

@@ -207,8 +207,8 @@ pub async fn dispatch(
         return JsonRpcResponse::error(
             req.id,
             METHOD_NOT_FOUND,
-            format!("method not found: {}", req.method),
-            None,
+            "method not found",
+            Some(json!(req.method)),
         );
     };
 
@@ -565,8 +565,15 @@ pub fn register_s1_methods(state: &Arc<AppState>) {
             Arc::new(move |meta, _req| {
                 let st = Arc::clone(&st);
                 Box::pin(async move {
-                    let mut info = public_info::get_public_info(&st.db, &st.config)
-                        .map_err(|e| JsonRpcError::new(INTERNAL_ERROR, e, None))?;
+                    let retention = st
+                        .metrics
+                        .get_retention_summary()
+                        .await
+                        .ok()
+                        .map(|s| (s.all_positive, s.max_days as i64));
+                    let mut info =
+                        public_info::get_public_info_with_retention(&st.db, &st.config, retention)
+                            .map_err(|e| JsonRpcError::new(INTERNAL_ERROR, e, None))?;
                     if meta.temp_share_valid {
                         info.insert("private_site".into(), json!(false));
                     }
@@ -732,9 +739,21 @@ pub fn register_s1_methods(state: &Arc<AppState>) {
             Arc::new(move |_meta, _req| {
                 let st = Arc::clone(&st);
                 Box::pin(async move {
-                    let info = public_info::get_public_info(&st.db, &st.config).map_err(|e| {
-                        JsonRpcError::new(INTERNAL_ERROR, "Failed to get public info", Some(json!(e)))
-                    })?;
+                    let retention = st
+                        .metrics
+                        .get_retention_summary()
+                        .await
+                        .ok()
+                        .map(|s| (s.all_positive, s.max_days as i64));
+                    let info =
+                        public_info::get_public_info_with_retention(&st.db, &st.config, retention)
+                            .map_err(|e| {
+                                JsonRpcError::new(
+                                    INTERNAL_ERROR,
+                                    "Failed to get public info",
+                                    Some(json!(e)),
+                                )
+                            })?;
                     Ok(Value::Object(info))
                 })
             }),
@@ -2811,6 +2830,11 @@ fn dashboard_settings_for_preset(preset: &str) -> DashboardSettings {
         layout_columns: DASHBOARD_GRID_COLUMNS,
         timezone: DASHBOARD_DEFAULT_TIMEZONE.into(),
     }
+}
+
+pub fn load_dashboard_timezone(state: &AppState) -> chrono_tz::Tz {
+    let ds = load_dashboard_settings(state);
+    timeutil::parse_timezone(&ds.timezone)
 }
 
 fn load_dashboard_settings(state: &AppState) -> DashboardSettings {

@@ -19,8 +19,8 @@ use crate::metric::{
     align_rollup_retention_cutoff, compatible_series_interval, decode_string_map, dt_to_nano,
     encode_string_map, floor_div_nano, is_builtin_non_quantile_metric, nano_to_dt,
     tags_fingerprint, AggregatePoint, AggregateQuery, Aggregation, Config, Definition, Driver,
-    EntityTagValue, MaintenanceAction, MetricType, Order, Point, Query, RollupPolicy,
-    SeriesSummary, SqliteFileSizes, SQLITE_MERGED_PING_LATENCY_METRIC,
+    EntityTagValue, MaintenanceAction, MetricType, Order, PingDistribution, Point, Query,
+    RollupPolicy, SeriesSummary, SqliteFileSizes, SQLITE_MERGED_PING_LATENCY_METRIC,
     SQLITE_VIRTUAL_PING_LOSS_METRIC,
 };
 
@@ -590,10 +590,11 @@ impl MetricStore {
             if self.is_virtual_metric(&pt.metric_name) {
                 continue;
             }
-            if let Some(def) = defs.get(&pt.metric_name) {
-                if def.retention_days == 0 {
-                    continue;
-                }
+            let Some(def) = defs.get(&pt.metric_name) else {
+                return Err(format!("metric {:?} not found", pt.metric_name));
+            };
+            if def.retention_days == 0 {
+                continue;
             }
             filtered.push(pt.clone());
         }
@@ -829,43 +830,182 @@ impl MetricStore {
         Ok(summary)
     }
 
+    pub async fn ping_task_distributions(
+        &self,
+        entity_id: &str,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<HashMap<String, PingDistribution>, String> {
+        self.ensure_open()?;
+        let start = start.with_timezone(&Utc);
+        let end = end.with_timezone(&Utc);
+        let now = now.with_timezone(&Utc);
+        let span = (end - start)
+            .to_std()
+            .ok()
+            .filter(|d| !d.is_zero())
+            .unwrap_or_else(|| Duration::from_secs(1));
+        let interval = self
+            .compatible_series_interval_for_metric(SQLITE_MERGED_PING_LATENCY_METRIC, start, now, span)
+            .await;
+        let interval = if interval.is_zero() {
+            Duration::from_secs(1)
+        } else {
+            interval
+        };
+        let probe = AggregateQuery {
+            query: Query {
+                metric_name: SQLITE_MERGED_PING_LATENCY_METRIC.to_string(),
+                entity_id: entity_id.to_string(),
+                start,
+                end,
+                tags: BTreeMap::new(),
+                order: Order::Asc,
+                limit: 0,
+                offset: 0,
+            },
+            interval,
+            aggregation: Aggregation::Percentile("p50".to_string()),
+            preserve_series: true,
+            omit_tags: false,
+            bucket_limit: 0,
+            bucket_offset: 0,
+        };
+        if self.series_physical_uses_only_raw(&probe, now).await? {
+            let pts = self.query_physical(&probe.query).await?;
+            let mut grouped: HashMap<String, Vec<f64>> = HashMap::new();
+            for pt in pts {
+                if pt.value < 0.0 || !pt.value.is_finite() {
+                    continue;
+                }
+                if let Some(tid) = pt
+                    .tags
+                    .get("task_id")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    grouped.entry(tid.to_string()).or_default().push(pt.value);
+                }
+            }
+            let mut out = HashMap::with_capacity(grouped.len());
+            for (tid, values) in grouped {
+                out.insert(tid, ping_distribution_from_values(&values));
+            }
+            return Ok(out);
+        }
+
+        let groups = self.collect_series_physical_groups(&probe, now, true).await?;
+        let mut merged: HashMap<String, RollupBucket> = HashMap::new();
+        for mut bucket in groups.into_values() {
+            if bucket.count <= 0 {
+                continue;
+            }
+            let tags = decode_string_map(&bucket.tags_json).unwrap_or_default();
+            let Some(tid) = tags
+                .get("task_id")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let target = merged
+                .entry(tid.to_string())
+                .or_insert_with(|| RollupBucket::new(DEFAULT_TDIGEST_COMPRESSION, true));
+            target.merge_stored(&mut bucket);
+        }
+        let mut out = HashMap::with_capacity(merged.len());
+        for (tid, mut bucket) in merged {
+            if bucket.count - bucket.loss_count <= 0 {
+                continue;
+            }
+            let has_digest = bucket.digest.as_ref().map(|d| d.count() > 0.0).unwrap_or(false);
+            if !has_digest {
+                continue;
+            }
+            let (Some(p50), Some(p99), Some(stddev)) = (
+                bucket.value(&Aggregation::Percentile("p50".to_string())),
+                bucket.value(&Aggregation::Percentile("p99".to_string())),
+                bucket.value(&Aggregation::StdDev),
+            ) else {
+                continue;
+            };
+            out.insert(
+                tid,
+                PingDistribution {
+                    p50,
+                    p99,
+                    stddev,
+                    ok: true,
+                },
+            );
+        }
+        Ok(out)
+    }
+
+    async fn series_physical_uses_only_raw(
+        &self,
+        query: &AggregateQuery,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let policy = self.rollup_policy_for_metric(&query.query.metric_name).await;
+        if !policy.enabled()
+            || matches!(query.aggregation, Aggregation::Rate | Aggregation::PingLossRate)
+            || !policy.tiers.iter().any(|t| {
+                query.interval >= t.interval && query.interval.as_nanos() % t.interval.as_nanos() == 0
+            })
+        {
+            return Ok(true);
+        }
+        let Some(raw_cutoff) = policy.raw_cutoff(now) else {
+            return Ok(true);
+        };
+        if query.query.start >= raw_cutoff {
+            return Ok(true);
+        }
+        if let Some(wm) = self.get_watermark(&query.query.metric_name).await? {
+            let wm_dt = nano_to_dt(wm);
+            let b = if wm_dt < raw_cutoff { wm_dt } else { raw_cutoff };
+            if query.query.start >= b {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     async fn series_physical(
         &self,
         query: &AggregateQuery,
         now: DateTime<Utc>,
     ) -> Result<Vec<AggregatePoint>, String> {
-        let policy = self.rollup_policy_for_metric(&query.query.metric_name).await;
+        if self.series_physical_uses_only_raw(query, now).await? {
+            return self.aggregate_raw(query).await;
+        }
         let need_digest = query.aggregation.is_percentile();
+        let groups = self
+            .collect_series_physical_groups(query, now, need_digest)
+            .await?;
+        self.groups_to_points(groups, query)
+    }
+
+    async fn collect_series_physical_groups(
+        &self,
+        query: &AggregateQuery,
+        now: DateTime<Utc>,
+        need_digest: bool,
+    ) -> Result<BTreeMap<RollupKey, RollupBucket>, String> {
+        let policy = self.rollup_policy_for_metric(&query.query.metric_name).await;
         let interval_nano = query.interval.as_nanos() as i64;
         let start_nano = dt_to_nano(query.query.start);
         let end_nano = dt_to_nano(query.query.end);
-
-        let raw_only = !policy.enabled()
-            || matches!(query.aggregation, Aggregation::Rate | Aggregation::PingLossRate)
-            || !policy
-                .tiers
-                .iter()
-                .any(|t| query.interval >= t.interval && query.interval.as_nanos() % t.interval.as_nanos() == 0);
-
-        if raw_only {
-            return self.aggregate_raw(query).await;
-        }
-
         let Some(raw_cutoff) = policy.raw_cutoff(now) else {
-            return self.aggregate_raw(query).await;
+            return Ok(BTreeMap::new());
         };
-        if query.query.start >= raw_cutoff {
-            return self.aggregate_raw(query).await;
-        }
-
         let watermark = self.get_watermark(&query.query.metric_name).await?;
         let (raw_boundary, has_watermark) = match watermark {
             Some(wm) => {
                 let wm_dt = nano_to_dt(wm);
                 let b = if wm_dt < raw_cutoff { wm_dt } else { raw_cutoff };
-                if query.query.start >= b {
-                    return self.aggregate_raw(query).await;
-                }
                 (b, true)
             }
             None => (raw_cutoff, false),
@@ -1001,7 +1141,7 @@ impl MetricStore {
             }
         }
 
-        self.groups_to_points(groups, query)
+        Ok(groups)
     }
 
     async fn aggregate_raw(&self, query: &AggregateQuery) -> Result<Vec<AggregatePoint>, String> {
@@ -1505,7 +1645,16 @@ impl MetricStore {
         let defs = self.list_metrics().await?;
         let mut deleted = 0u64;
         for def in defs {
-            if self.is_virtual_metric(&def.name) || def.retention_days <= 0 {
+            if self.is_virtual_metric(&def.name) || def.retention_days < 0 {
+                continue;
+            }
+            if def.retention_days == 0 {
+                deleted += self
+                    .delete_series(&Query {
+                        metric_name: def.name.clone(),
+                        ..Default::default()
+                    })
+                    .await?;
                 continue;
             }
             let cutoff = now - chrono::Duration::days(def.retention_days as i64);
@@ -1524,19 +1673,18 @@ impl MetricStore {
             return Ok(0);
         }
         let cutoff = dt_to_nano(before);
+        // Match Go DeleteBefore: only remove expired raw points; rollups follow independent tier retention.
         match &self.backend {
             StoreBackend::Sqlite { conn, .. } => {
                 let mut c = conn.lock().unwrap();
                 let tx = c.transaction().map_err(|e| e.to_string())?;
                 let d1 = delete_sqlite_points_before_tx(&tx, &self.tables, metric_name, cutoff)?;
-                let d2 =
-                    delete_sqlite_rollups_before_tx(&tx, &self.tables, metric_name, None, cutoff)?;
                 prune_unused_sqlite_series_tx(&tx, &self.tables)?;
                 tx.commit().map_err(|e| e.to_string())?;
-                Ok(d1 + d2)
+                Ok(d1)
             }
             StoreBackend::External(pool) => {
-                pool.delete_before(&self.tables, metric_name, cutoff, true, None)
+                pool.delete_before(&self.tables, metric_name, cutoff, false, None)
                     .await
             }
         }
@@ -1579,6 +1727,16 @@ impl MetricStore {
                             params![s.id],
                         )
                         .map_err(|e| e.to_string())? as u64;
+                }
+                if q.entity_id.trim().is_empty() && q.tags.is_empty() {
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM {} WHERE metric_name = ?1",
+                            self.tables.watermarks
+                        ),
+                        params![q.metric_name],
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
                 prune_unused_sqlite_series_tx(&tx, &self.tables)?;
                 tx.commit().map_err(|e| e.to_string())?;
@@ -3653,19 +3811,49 @@ fn compute_exact_raw_values(points: &[Point], agg: &Aggregation) -> f64 {
             };
             let mut vals: Vec<f64> = points.iter().map(|p| p.value).collect();
             vals.sort_by(|a, b| a.total_cmp(b));
-            if vals.len() == 1 {
-                return vals[0];
-            }
-            let pos = frac * ((vals.len() - 1) as f64);
-            let lo = pos.floor() as usize;
-            let hi = pos.ceil() as usize;
-            if lo == hi {
-                vals[lo]
-            } else {
-                let w = pos - lo as f64;
-                vals[lo] * (1.0 - w) + vals[hi] * w
-            }
+            percentile_sorted_values(&vals, frac)
         }
         _ => 0.0,
+    }
+}
+
+fn percentile_sorted_values(vals: &[f64], frac: f64) -> f64 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    if vals.len() == 1 {
+        return vals[0];
+    }
+    let pos = frac * ((vals.len() - 1) as f64);
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    if lo == hi {
+        vals[lo]
+    } else {
+        let w = pos - lo as f64;
+        vals[lo] * (1.0 - w) + vals[hi] * w
+    }
+}
+
+fn ping_distribution_from_values(values: &[f64]) -> PingDistribution {
+    if values.is_empty() {
+        return PingDistribution::default();
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let n = sorted.len() as f64;
+    let mut sum = 0.0;
+    let mut sum_sq = 0.0;
+    for &v in &sorted {
+        sum += v;
+        sum_sq += v * v;
+    }
+    let mean = sum / n;
+    let var = (sum_sq / n - mean * mean).max(0.0);
+    PingDistribution {
+        p50: percentile_sorted_values(&sorted, 0.50),
+        p99: percentile_sorted_values(&sorted, 0.99),
+        stddev: var.sqrt(),
+        ok: true,
     }
 }

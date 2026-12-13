@@ -1128,12 +1128,10 @@ impl ReturnRouteService {
                     | "observing"
                     | "healthy"
                     | "switched"
-                    | "abnormal"
+                    | "unknown"
                     | "suspected_blocked"
                     | "single_carrier"
                     | "insufficient"
-                    | "collecting"
-                    | "undetermined"
             ) {
                 return Err(format!("unsupported state {s:?}"));
             }
@@ -1187,41 +1185,20 @@ impl ReturnRouteService {
                         "probing" => t.enabled && probing_set.contains(&t.id),
                         "pending" => {
                             t.enabled
+                                && !probing_set.contains(&t.id)
                                 && match st {
                                     None => true,
-                                    Some(row) => row.state == "pending" && row.last_error.is_empty(),
+                                    Some(row) => row.state == "pending",
                                 }
                         }
-                        "observing" => {
+                        "observing" | "healthy" | "switched" | "unknown" => {
                             t.enabled
-                                && st.map_or(false, |row| {
-                                    row.state == "observing" && row.last_error.is_empty()
-                                })
+                                && !probing_set.contains(&t.id)
+                                && st.map_or(false, |row| row.state == s.as_str())
                         }
-                        "healthy" => {
-                            t.enabled
-                                && display != MAINLAND_DISPLAY_SUSPECTED_BLOCKED
-                                && st.map_or(false, |row| {
-                                    row.state == "healthy" && row.last_error.is_empty()
-                                })
+                        "suspected_blocked" | "single_carrier" | "insufficient" => {
+                            t.enabled && t.mainland_reachability_enabled && display == s
                         }
-                        "switched" => {
-                            t.enabled
-                                && st.map_or(false, |row| {
-                                    row.state == "switched" && row.last_error.is_empty()
-                                })
-                        }
-                        "abnormal" => {
-                            t.enabled
-                                && st.map_or(false, |row| {
-                                    row.state == "unknown" || !row.last_error.is_empty()
-                                })
-                        }
-                        "suspected_blocked"
-                        | "single_carrier"
-                        | "insufficient"
-                        | "collecting"
-                        | "undetermined" => t.mainland_reachability_enabled && display == s,
                         _ => false,
                     });
                     if !matched {

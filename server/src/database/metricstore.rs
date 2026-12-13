@@ -344,6 +344,21 @@ struct BatcherHandle {
     flush_nudge: Arc<Notify>,
     stopping: AtomicBool,
     queued_reports: AtomicI64,
+    report_inflight: AtomicI64,
+    ping_inflight: AtomicI64,
+}
+
+struct InflightGuard<'a>(&'a AtomicI64);
+impl<'a> InflightGuard<'a> {
+    fn enter(counter: &'a AtomicI64) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 struct StoreMigrationState {
@@ -703,6 +718,8 @@ impl MetricStoreService {
             flush_nudge: flush_nudge.clone(),
             stopping: AtomicBool::new(false),
             queued_reports: AtomicI64::new(0),
+            report_inflight: AtomicI64::new(0),
+            ping_inflight: AtomicI64::new(0),
         });
         *guard = Some(handle.clone());
         drop(guard);
@@ -725,10 +742,45 @@ impl MetricStoreService {
                                 let _ = done.send(res);
                             }
                             BatchControl::Stop(done) => {
-                                drain_pings_and_write(&svc, &mut ping_rx, None).await;
-                                drain_reports(&mut report_rx, &handle, &mut pending);
-                                let res = write_pending_reports(&svc, &mut pending).await;
-                                let _ = done.send(res);
+                                // Drain all queued and in-flight reports/pings before shutting down
+                                // (matches Go StopReportBatcher idle loop).
+                                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                                let mut first_err: Option<String> = None;
+                                loop {
+                                    let mut did_work = false;
+                                    while let Ok(first_ping) = ping_rx.try_recv() {
+                                        did_work = true;
+                                        drain_pings_and_write(&svc, &mut ping_rx, Some(first_ping)).await;
+                                    }
+                                    let before = pending.len();
+                                    drain_reports(&mut report_rx, &handle, &mut pending);
+                                    if pending.len() > before || !pending.is_empty() {
+                                        did_work = true;
+                                        if let Err(e) = write_pending_reports(&svc, &mut pending).await {
+                                            if first_err.is_none() {
+                                                first_err = Some(e);
+                                            }
+                                            // Avoid infinite spin if underlying store is unrecoverable.
+                                            pending.clear();
+                                        }
+                                    }
+                                    let inflight = handle.report_inflight.load(Ordering::SeqCst)
+                                        + handle.ping_inflight.load(Ordering::SeqCst);
+                                    if !did_work && inflight <= 0 {
+                                        break;
+                                    }
+                                    if tokio::time::Instant::now() >= deadline {
+                                        if first_err.is_none() {
+                                            first_err = Some("metric report batcher stop timed out".to_string());
+                                        }
+                                        break;
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(5)).await;
+                                }
+                                let _ = done.send(match first_err {
+                                    Some(e) => Err(e),
+                                    None => Ok(()),
+                                });
                                 return;
                             }
                         }
@@ -803,6 +855,7 @@ impl MetricStoreService {
 
         let handle = self.batcher.lock().unwrap().clone();
         if let Some(h) = handle {
+            let _inflight = InflightGuard::enter(&h.report_inflight);
             if !h.stopping.load(Ordering::SeqCst) {
                 let queued = h.queued_reports.fetch_add(1, Ordering::Relaxed) + 1;
                 if h.report_tx.send(report.clone()).await.is_ok() {
@@ -836,6 +889,7 @@ impl MetricStoreService {
         }
         let handle = self.batcher.lock().unwrap().clone();
         if let Some(h) = handle {
+            let _inflight = InflightGuard::enter(&h.ping_inflight);
             if !h.stopping.load(Ordering::SeqCst) {
                 let (tx, rx) = oneshot::channel();
                 if h.ping_tx
@@ -846,9 +900,13 @@ impl MetricStoreService {
                     .await
                     .is_ok()
                 {
-                    return rx
-                        .await
-                        .unwrap_or_else(|_| Err("metric ping batcher stopped".to_string()));
+                    drop(_inflight);
+                    match rx.await {
+                        Ok(res) => return res,
+                        Err(_) => {
+                            // Worker exited before draining this item; fall through to direct write.
+                        }
+                    }
                 }
             }
         }
@@ -1717,12 +1775,17 @@ impl MetricStoreService {
 
     pub async fn delete_all_records(&self) -> Result<(), String> {
         let s = self.require_store()?;
-        let cutoff = far_future();
         for &metric_name in LOAD_RECORD_METRIC_NAMES
             .iter()
             .chain(GPU_DEVICE_RECORD_METRIC_NAMES.iter())
         {
-            if let Err(e) = s.delete_before(metric_name, cutoff).await {
+            if let Err(e) = s
+                .delete_series(&Query {
+                    metric_name: metric_name.to_string(),
+                    ..Default::default()
+                })
+                .await
+            {
                 log::error(
                     "metricstore",
                     &format!("Failed to delete metric {metric_name}: {e}"),
@@ -1735,11 +1798,13 @@ impl MetricStoreService {
 
     pub async fn delete_all_ping_records(&self) -> Result<(), String> {
         let s = self.require_store()?;
-        let cutoff = far_future();
         for &metric_name in PING_METRIC_NAMES {
-            s.delete_before(metric_name, cutoff)
-                .await
-                .map_err(|e| format!("failed to delete ping records: {e}"))?;
+            s.delete_series(&Query {
+                metric_name: metric_name.to_string(),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("failed to delete ping records: {e}"))?;
         }
         Ok(())
     }
@@ -1810,7 +1875,13 @@ impl MetricStoreService {
             };
             if let Ok(Some(def)) = s.get_metric(&metric_name).await {
                 if def.retention_days == 0 {
-                    if let Err(e) = s.delete_before(&metric_name, far_future()).await {
+                    if let Err(e) = s
+                        .delete_series(&Query {
+                            metric_name: metric_name.clone(),
+                            ..Default::default()
+                        })
+                        .await
+                    {
                         log::error(
                             "metricstore",
                             &format!("Failed to delete disabled metric {metric_name}: {e}"),
@@ -3212,10 +3283,6 @@ fn apply_dashboard_traffic_metric_value(
 
 fn sort_records(records: &mut [Record]) {
     records.sort_by(|a, b| a.client.cmp(&b.client).then_with(|| a.time.cmp(&b.time)));
-}
-
-fn far_future() -> DateTime<Utc> {
-    Utc::now() + ChronoDuration::days(365)
 }
 
 pub fn ping_loss_stats_from_points(points: &[AggregatePoint]) -> PingLossStats {

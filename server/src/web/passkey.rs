@@ -9,13 +9,18 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use ciborium::Value as CborValue;
 use ed25519_dalek::{Signature as EdSignature, VerifyingKey as EdVerifyingKey};
-use p256::ecdsa::{signature::Verifier as _, DerSignature, VerifyingKey as P256VerifyingKey};
+use p256::ecdsa::{
+    signature::Verifier as _, DerSignature as P256DerSignature, VerifyingKey as P256VerifyingKey,
+};
+use p384::ecdsa::{DerSignature as P384DerSignature, VerifyingKey as P384VerifyingKey};
+use p521::ecdsa::{Signature as P521Signature, VerifyingKey as P521VerifyingKey};
 use rsa::pkcs1v15::{Signature as RsaSignature, VerifyingKey as RsaVerifyingKey};
+use rsa::pss::{Signature as PssSignature, VerifyingKey as PssVerifyingKey};
 use rsa::{BigUint, RsaPublicKey};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384, Sha512};
 
 use crate::database::accounts::AccountService;
 use crate::database::config::{self, ConfigStore};
@@ -471,8 +476,15 @@ impl PasskeyManager {
             "pubKeyCredParams".into(),
             json!([
                 {"type": "public-key", "alg": -7},
-                {"type": "public-key", "alg": -8},
+                {"type": "public-key", "alg": -35},
+                {"type": "public-key", "alg": -36},
                 {"type": "public-key", "alg": -257},
+                {"type": "public-key", "alg": -258},
+                {"type": "public-key", "alg": -259},
+                {"type": "public-key", "alg": -37},
+                {"type": "public-key", "alg": -38},
+                {"type": "public-key", "alg": -39},
+                {"type": "public-key", "alg": -8},
             ]),
         );
         public_key.insert("timeout".into(), json!(60000));
@@ -780,6 +792,8 @@ struct ClientData {
     kind: String,
     challenge: String,
     origin: String,
+    #[serde(default, rename = "crossOrigin")]
+    cross_origin: bool,
 }
 
 fn verify_client_data(
@@ -795,6 +809,9 @@ fn verify_client_data(
     }
     if parsed.challenge != ceremony.challenge {
         return Err("challenge mismatch".to_string());
+    }
+    if parsed.cross_origin {
+        return Err("cross-origin passkey ceremonies are not allowed".to_string());
     }
     if !ceremony
         .allowed_origins
@@ -976,8 +993,26 @@ fn verify_assertion_response(
 
 enum CosePublicKey {
     Es256(P256VerifyingKey),
+    Es384(P384VerifyingKey),
+    Es512(P521VerifyingKey),
     Ed25519(EdVerifyingKey),
     Rs256(RsaVerifyingKey<Sha256>),
+    Rs384(RsaVerifyingKey<Sha384>),
+    Rs512(RsaVerifyingKey<Sha512>),
+    Ps256(PssVerifyingKey<Sha256>),
+    Ps384(PssVerifyingKey<Sha384>),
+    Ps512(PssVerifyingKey<Sha512>),
+}
+
+fn build_uncompressed_sec1(x: &[u8], y: &[u8], coord_len: usize, label: &str) -> Result<Vec<u8>, String> {
+    if x.is_empty() || y.is_empty() || x.len() > coord_len || y.len() > coord_len {
+        return Err(format!("invalid {label} coordinate length"));
+    }
+    let mut sec1 = vec![0u8; 1 + coord_len * 2];
+    sec1[0] = 0x04;
+    sec1[1 + (coord_len - x.len())..1 + coord_len].copy_from_slice(x);
+    sec1[1 + coord_len + (coord_len - y.len())..1 + coord_len * 2].copy_from_slice(y);
+    Ok(sec1)
 }
 
 fn parse_cose_key(cose_bytes: &[u8]) -> Result<CosePublicKey, String> {
@@ -1013,16 +1048,28 @@ fn parse_cose_key(cose_bytes: &[u8]) -> Result<CosePublicKey, String> {
             // ES256 (P-256)
             let x = get_bytes(-2).ok_or_else(|| "missing P-256 x".to_string())?;
             let y = get_bytes(-3).ok_or_else(|| "missing P-256 y".to_string())?;
-            if x.len() != 32 || y.len() != 32 {
-                return Err("invalid P-256 coordinate length".to_string());
-            }
-            let mut sec1 = [0u8; 65];
-            sec1[0] = 0x04;
-            sec1[1..33].copy_from_slice(x);
-            sec1[33..65].copy_from_slice(y);
+            let sec1 = build_uncompressed_sec1(x, y, 32, "P-256")?;
             let vk = P256VerifyingKey::from_sec1_bytes(&sec1)
                 .map_err(|_| "invalid P-256 public key".to_string())?;
             Ok(CosePublicKey::Es256(vk))
+        }
+        -35 => {
+            // ES384 (P-384)
+            let x = get_bytes(-2).ok_or_else(|| "missing P-384 x".to_string())?;
+            let y = get_bytes(-3).ok_or_else(|| "missing P-384 y".to_string())?;
+            let sec1 = build_uncompressed_sec1(x, y, 48, "P-384")?;
+            let vk = P384VerifyingKey::from_sec1_bytes(&sec1)
+                .map_err(|_| "invalid P-384 public key".to_string())?;
+            Ok(CosePublicKey::Es384(vk))
+        }
+        -36 => {
+            // ES512 (P-521)
+            let x = get_bytes(-2).ok_or_else(|| "missing P-521 x".to_string())?;
+            let y = get_bytes(-3).ok_or_else(|| "missing P-521 y".to_string())?;
+            let sec1 = build_uncompressed_sec1(x, y, 66, "P-521")?;
+            let vk = P521VerifyingKey::from_sec1_bytes(&sec1)
+                .map_err(|_| "invalid P-521 public key".to_string())?;
+            Ok(CosePublicKey::Es512(vk))
         }
         -8 => {
             // EdDSA (Ed25519)
@@ -1034,13 +1081,20 @@ fn parse_cose_key(cose_bytes: &[u8]) -> Result<CosePublicKey, String> {
                 .map_err(|_| "invalid Ed25519 public key".to_string())?;
             Ok(CosePublicKey::Ed25519(vk))
         }
-        -257 => {
-            // RS256
+        -257 | -258 | -259 | -37 | -38 | -39 => {
             let n = get_bytes(-1).ok_or_else(|| "missing RSA n".to_string())?;
             let e = get_bytes(-2).ok_or_else(|| "missing RSA e".to_string())?;
             let pub_key = RsaPublicKey::new(BigUint::from_bytes_be(n), BigUint::from_bytes_be(e))
                 .map_err(|_| "invalid RSA public key".to_string())?;
-            Ok(CosePublicKey::Rs256(RsaVerifyingKey::<Sha256>::new(pub_key)))
+            match alg {
+                -257 => Ok(CosePublicKey::Rs256(RsaVerifyingKey::<Sha256>::new(pub_key))),
+                -258 => Ok(CosePublicKey::Rs384(RsaVerifyingKey::<Sha384>::new(pub_key))),
+                -259 => Ok(CosePublicKey::Rs512(RsaVerifyingKey::<Sha512>::new(pub_key))),
+                -37 => Ok(CosePublicKey::Ps256(PssVerifyingKey::<Sha256>::new(pub_key))),
+                -38 => Ok(CosePublicKey::Ps384(PssVerifyingKey::<Sha384>::new(pub_key))),
+                -39 => Ok(CosePublicKey::Ps512(PssVerifyingKey::<Sha512>::new(pub_key))),
+                _ => unreachable!(),
+            }
         }
         _ => Err(format!("unsupported COSE algorithm: {alg}")),
     }
@@ -1053,7 +1107,19 @@ fn verify_cose_signature(
 ) -> Result<(), String> {
     match key {
         CosePublicKey::Es256(vk) => {
-            let sig = DerSignature::from_bytes(sig_bytes)
+            let sig = P256DerSignature::from_bytes(sig_bytes)
+                .map_err(|_| "invalid ECDSA DER signature".to_string())?;
+            vk.verify(data, &sig)
+                .map_err(|_| "ECDSA signature verification failed".to_string())
+        }
+        CosePublicKey::Es384(vk) => {
+            let sig = P384DerSignature::from_bytes(sig_bytes)
+                .map_err(|_| "invalid ECDSA DER signature".to_string())?;
+            vk.verify(data, &sig)
+                .map_err(|_| "ECDSA signature verification failed".to_string())
+        }
+        CosePublicKey::Es512(vk) => {
+            let sig = P521Signature::from_der(sig_bytes)
                 .map_err(|_| "invalid ECDSA DER signature".to_string())?;
             vk.verify(data, &sig)
                 .map_err(|_| "ECDSA signature verification failed".to_string())
@@ -1071,6 +1137,36 @@ fn verify_cose_signature(
                 .map_err(|_| "invalid RSA signature".to_string())?;
             vk.verify(data, &sig)
                 .map_err(|_| "RSA signature verification failed".to_string())
+        }
+        CosePublicKey::Rs384(vk) => {
+            let sig = RsaSignature::try_from(sig_bytes)
+                .map_err(|_| "invalid RSA signature".to_string())?;
+            vk.verify(data, &sig)
+                .map_err(|_| "RSA signature verification failed".to_string())
+        }
+        CosePublicKey::Rs512(vk) => {
+            let sig = RsaSignature::try_from(sig_bytes)
+                .map_err(|_| "invalid RSA signature".to_string())?;
+            vk.verify(data, &sig)
+                .map_err(|_| "RSA signature verification failed".to_string())
+        }
+        CosePublicKey::Ps256(vk) => {
+            let sig = PssSignature::try_from(sig_bytes)
+                .map_err(|_| "invalid RSA-PSS signature".to_string())?;
+            vk.verify(data, &sig)
+                .map_err(|_| "RSA-PSS signature verification failed".to_string())
+        }
+        CosePublicKey::Ps384(vk) => {
+            let sig = PssSignature::try_from(sig_bytes)
+                .map_err(|_| "invalid RSA-PSS signature".to_string())?;
+            vk.verify(data, &sig)
+                .map_err(|_| "RSA-PSS signature verification failed".to_string())
+        }
+        CosePublicKey::Ps512(vk) => {
+            let sig = PssSignature::try_from(sig_bytes)
+                .map_err(|_| "invalid RSA-PSS signature".to_string())?;
+            vk.verify(data, &sig)
+                .map_err(|_| "RSA-PSS signature verification failed".to_string())
         }
     }
 }
@@ -1125,4 +1221,49 @@ fn row_to_passkey(r: &rusqlite::Row<'_>) -> Result<PasskeyCredential, rusqlite::
         last_used_at: parse_db_time_opt(r.get::<_, Option<String>>(8)?),
         creation_user_agent: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use p256::ecdsa::signature::Signer as _;
+
+    fn encode_ec_cose(alg: i64, crv: i64, x: &[u8], y: &[u8]) -> Vec<u8> {
+        let map = CborValue::Map(vec![
+            (CborValue::Integer(1.into()), CborValue::Integer(2.into())),
+            (CborValue::Integer(3.into()), CborValue::Integer(alg.into())),
+            (CborValue::Integer((-1).into()), CborValue::Integer(crv.into())),
+            (CborValue::Integer((-2).into()), CborValue::Bytes(x.to_vec())),
+            (CborValue::Integer((-3).into()), CborValue::Bytes(y.to_vec())),
+        ]);
+        let mut out = Vec::new();
+        ciborium::into_writer(&map, &mut out).expect("encode COSE");
+        out
+    }
+
+    #[test]
+    fn cose_es384_and_es512_sign_and_verify() {
+        let msg = b"lite-plus-passkey-assertion-payload";
+
+        // ES384 (P-384, COSE alg -35, crv 2)
+        let sk384 = p384::ecdsa::SigningKey::from_slice(&[0x33u8; 48]).expect("p384 sk");
+        let ep384 = sk384.verifying_key().to_encoded_point(false);
+        let cose384 = encode_ec_cose(-35, 2, ep384.x().unwrap().as_ref(), ep384.y().unwrap().as_ref());
+        let pk384 = parse_cose_key(&cose384).expect("parse ES384 COSE");
+        let sig384: P384DerSignature = sk384.sign(msg);
+        verify_cose_signature(&pk384, msg, sig384.as_bytes()).expect("verify ES384");
+        assert!(verify_cose_signature(&pk384, b"tampered", sig384.as_bytes()).is_err());
+
+        // ES512 (P-521, COSE alg -36, crv 3)
+        let mut sk521_bytes = [0x11u8; 66];
+        sk521_bytes[0] = 0x00; // ensure scalar < P-521 order
+        let sk521 = p521::ecdsa::SigningKey::from_slice(&sk521_bytes).expect("p521 sk");
+        let ep521 = P521VerifyingKey::from(&sk521).to_encoded_point(false);
+        let cose521 = encode_ec_cose(-36, 3, ep521.x().unwrap().as_ref(), ep521.y().unwrap().as_ref());
+        let pk521 = parse_cose_key(&cose521).expect("parse ES512 COSE");
+        let sig521: P521Signature = sk521.sign(msg);
+        let sig521_der = sig521.to_der();
+        verify_cose_signature(&pk521, msg, sig521_der.as_bytes()).expect("verify ES512");
+        assert!(verify_cose_signature(&pk521, b"tampered", sig521_der.as_bytes()).is_err());
+    }
 }

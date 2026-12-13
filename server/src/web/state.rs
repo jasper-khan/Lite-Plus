@@ -62,6 +62,7 @@ pub struct AppState {
     pub restore_gate: Arc<RestoreGate>,
     pub dashboard_today_cache:
         Mutex<Option<(String, DateTime<Utc>, Vec<DashboardTrafficRankItem>)>>,
+    pub http_listen: Mutex<String>,
     pub auto_exit_on_backup_restore: AtomicBool,
     pub rpc: Arc<RpcRegistry>,
     pub cors: Arc<CorsController>,
@@ -382,6 +383,7 @@ impl AppState {
             ws_clients_cache,
             restore_gate,
             dashboard_today_cache: Mutex::new(None),
+            http_listen: Mutex::new(crate::database::dbcore::DEFAULT_PLUS_HTTP_LISTEN.to_string()),
             auto_exit_on_backup_restore: AtomicBool::new(false),
             rpc,
             cors: Arc::clone(&cors),
@@ -516,29 +518,46 @@ impl AppState {
         Ok(state)
     }
 
-    /// Initializes asynchronous S2 & S3 subsystems (MetricStore, migrations,
-    /// report batcher, GeoIP, Billing, MessageSender, Ping/ReturnRoute/Notifier schedules).
-    pub async fn init_async_stores(&self) -> Result<(), String> {
-        self.metrics.initialize().await?;
+    /// Initializes asynchronous S2 & S3 stores/providers BEFORE listen bind and restore commit
+    /// (does not start background schedules, batchers, or outbound notifications yet).
+    pub async fn init_stores_before_bind(&self) -> Result<(), String> {
+        if let Err(e) = self.metrics.initialize().await {
+            let params = HashMap::from([("error".to_string(), e.clone())]);
+            crate::database::auditlog::event(
+                &self.db,
+                "",
+                "",
+                "error",
+                "audit.metric_init_fail",
+                Some(&params),
+            );
+            return Err(e);
+        }
         if let Err(e) = self.metrics.run_startup_migration().await {
-            log::warn("metrics", &format!("startup metric migration warning: {e}"));
+            let params = HashMap::from([("error".to_string(), e.clone())]);
+            crate::database::auditlog::event(
+                &self.db,
+                "",
+                "",
+                "error",
+                "audit.metric_startup_fail",
+                Some(&params),
+            );
+            return Err(format!("startup metric migration failed: {e}"));
         }
         if let Err(e) = self.metrics.process_pending_cleanup_jobs().await {
             log::warn("metrics", &format!("pending metric cleanup warning: {e}"));
         }
-        if let Ok((valid_entities, valid_pings)) = self.collect_valid_metric_targets() {
-            if let Err(e) = self
-                .metrics
-                .cleanup_orphaned_data(&valid_entities, &valid_pings)
-                .await
-            {
-                log::warn("metrics", &format!("orphan metric cleanup warning: {e}"));
-            }
-        }
-        self.metrics.start_report_batcher();
+        let (valid_entities, valid_pings) = self
+            .collect_valid_metric_targets()
+            .map_err(|e| format!("collect valid metric targets: {e}"))?;
+        self.metrics
+            .cleanup_orphaned_data(&valid_entities, &valid_pings)
+            .await
+            .map_err(|e| format!("orphan metric cleanup failed: {e}"))?;
         self.geoip.init_from_config(&self.db, &self.config);
 
-        // S3 startup initialization
+        // S3 startup initialization (pure DB/provider prep)
         let now = Utc::now();
         if let Err(e) = self.billing.ensure_initial_price_versions(now) {
             log::warn("billing", &format!("initial price versions warning: {e}"));
@@ -552,8 +571,25 @@ impl AppState {
         if let Err(e) = self.billing.apply_upgrade_fx("").await {
             log::warn("billing", &format!("apply upgrade FX warning: {e}"));
         }
-
         self.message_sender.initialize().await;
+        if let Err(e) = notification::ensure_traffic_report_metric_retention(
+            &self.db,
+            &self.metrics,
+            &self.traffic_ledger,
+        )
+        .await
+        {
+            log::warn(
+                "server",
+                &format!("ensure traffic report metric retention warning: {e}"),
+            );
+        }
+        Ok(())
+    }
+
+    /// Starts side-effecting background workers and schedules AFTER listen bind & restore commit.
+    pub fn start_background_after_commit(&self) {
+        self.metrics.start_report_batcher();
         self.return_route.start_background();
         if let Err(e) = self.ping_tasks.reload_schedule() {
             log::warn("server", &format!("reload ping schedule warning: {e}"));
@@ -567,23 +603,17 @@ impl AppState {
                 &format!("reload load notification schedule warning: {e}"),
             );
         }
-        if let Err(e) = notification::ensure_traffic_report_metric_retention(
-            &self.db,
-            &self.metrics,
-            &self.traffic_ledger,
-        )
-        .await
-        {
-            log::warn(
-                "server",
-                &format!("ensure traffic report metric retention warning: {e}"),
-            );
-        }
         self.notifier.init_traffic_report_schedule();
         if let Err(e) = self.notifier.init_ping_loss_schedule() {
             log::warn("server", &format!("init ping loss schedule warning: {e}"));
         }
         self.notifier.resume_offline_notifications();
+    }
+
+    /// Convenience combined initializer used by integration tests.
+    pub async fn init_async_stores(&self) -> Result<(), String> {
+        self.init_stores_before_bind().await?;
+        self.start_background_after_commit();
         Ok(())
     }
 

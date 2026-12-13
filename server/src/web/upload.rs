@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::rpc::PrincipalType;
-use crate::utils::log;
+use crate::utils::{log, themehttp};
 use crate::web::api_admin;
 use crate::web::auth::{respond_error, respond_success, respond_success_message, AuthContext};
 use crate::web::backup;
@@ -23,7 +23,7 @@ pub const CHUNK_SIZE: u64 = 5 * 1024 * 1024;
 const DEFAULT_MAX_RESERVED_SIZE: u64 = 8 << 30;
 const DEFAULT_MAX_SESSIONS: usize = 2;
 const DEFAULT_SESSION_TTL_SECS: i64 = 24 * 3600;
-const MAX_THEME_ARCHIVE_SIZE: u64 = 100 * 1024 * 1024;
+const MAX_THEME_ARCHIVE_SIZE: u64 = themehttp::MAX_ARCHIVE;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -145,7 +145,9 @@ impl UploadStore {
 
         let id = uuid::Uuid::new_v4().to_string();
         let directory = self.root.join(&id);
-        fs::create_dir_all(&directory)
+        ensure_dir_0700(&self.root)
+            .map_err(|e| UploadError::BadRequest(format!("create upload root: {e}")))?;
+        ensure_dir_0700(&directory)
             .map_err(|e| UploadError::BadRequest(format!("create upload directory: {e}")))?;
         let metadata = UploadMetadata {
             purpose,
@@ -188,7 +190,7 @@ impl UploadStore {
             )));
         }
         let tmp = session.directory.join(format!(".{index}.part.tmp"));
-        fs::write(&tmp, bytes)
+        write_bytes_0600(&tmp, bytes)
             .map_err(|e| UploadError::BadRequest(format!("write chunk: {e}")))?;
         let chunk_path = session.directory.join(format!("{index}.part"));
         if chunk_path.exists() {
@@ -395,14 +397,56 @@ impl UploadStore {
     }
 }
 
+fn ensure_dir_0700(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn write_bytes_0600(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
 fn write_metadata(dir: &Path, meta: &UploadMetadata) -> Result<(), String> {
     let data = serde_json::to_vec(meta).map_err(|e| format!("encode upload metadata: {e}"))?;
     let tmp = dir.join(".upload.json.tmp");
-    let mut f = File::create(&tmp).map_err(|e| format!("create upload metadata: {e}"))?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
+        .open(&tmp)
+        .map_err(|e| format!("create upload metadata: {e}"))?;
     f.write_all(&data)
         .map_err(|e| format!("write upload metadata: {e}"))?;
     f.sync_all()
         .map_err(|e| format!("sync upload metadata: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
     drop(f);
     let dest = dir.join("upload.json");
     if dest.exists() {

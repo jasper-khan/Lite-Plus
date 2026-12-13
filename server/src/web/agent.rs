@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::Value;
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::{mpsc, watch};
 
 use crate::protocol::v2;
 use crate::utils::random;
@@ -63,15 +63,21 @@ impl Drop for PostPresenceState {
 
 struct V2EventQueue {
     events: Vec<v2::Event>,
-    notify: Arc<Notify>,
+    // Monotonic watch generation subscribed under the queue mutex prevents missed wakeups.
+    signal_tx: tokio::sync::watch::Sender<u64>,
 }
 
 impl V2EventQueue {
     fn new() -> Self {
+        let (signal_tx, _) = tokio::sync::watch::channel(0u64);
         Self {
             events: Vec::new(),
-            notify: Arc::new(Notify::new()),
+            signal_tx,
         }
+    }
+
+    fn wake(&self) {
+        self.signal_tx.send_modify(|g| *g = g.wrapping_add(1));
     }
 }
 
@@ -438,7 +444,7 @@ impl AgentHub {
                 (false, expired)
             } else {
                 q.events.push(event.clone());
-                q.notify.notify_waiters();
+                q.wake();
                 (true, expired)
             }
         };
@@ -552,7 +558,7 @@ impl AgentHub {
         if blocked {
             return Vec::new();
         }
-        let (early, notify, expired) = {
+        let (early, mut signal_rx, expired) = {
             let mut queues = self.event_queues.lock().unwrap();
             let q = queues
                 .entry(uuid.to_string())
@@ -563,15 +569,15 @@ impl AgentHub {
             if !events.is_empty() || timeout.is_zero() {
                 (Some(events), None, expired)
             } else {
-                (None, Some(Arc::clone(&q.notify)), expired)
+                (None, Some(q.signal_tx.subscribe()), expired)
             }
         };
         self.handle_expired_v2_events(uuid, &expired);
         if let Some(events) = early {
             return events;
         }
-        if let Some(notify) = notify {
-            let _ = tokio::time::timeout(timeout, notify.notified()).await;
+        if let Some(rx) = signal_rx.as_mut() {
+            let _ = tokio::time::timeout(timeout, rx.changed()).await;
         }
         self.take_v2_events(uuid, &[], V2_EVENT_QUEUE_LIMIT)
     }
@@ -745,7 +751,7 @@ impl AgentHub {
     pub fn remove_v2_event_queue(&self, uuid: &str) {
         let removed = self.event_queues.lock().unwrap().remove(uuid);
         if let Some(q) = removed {
-            q.notify.notify_waiters();
+            q.wake();
         }
     }
 }

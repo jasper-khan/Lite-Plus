@@ -359,6 +359,14 @@ pub struct AggregatePoint {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct PingDistribution {
+    pub p50: f64,
+    pub p99: f64,
+    pub stddev: f64,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct SeriesSummary {
     pub avg: Vec<AggregatePoint>,
     pub min: Vec<AggregatePoint>,
@@ -641,7 +649,27 @@ fn align_up_interval(interval: Duration, tier_interval: Duration) -> Duration {
 }
 
 pub fn encode_string_map(m: &BTreeMap<String, String>) -> String {
-    serde_json::to_string(m).unwrap_or_else(|_| "{}".to_string())
+    let raw = serde_json::to_string(m).unwrap_or_else(|_| "{}".to_string());
+    // Match Go encoding/json HTML-safe escaping (<, >, &, U+2028, U+2029) so tags_hash
+    // and stored JSON match Go 0.2.2 byte-for-byte.
+    if !raw
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | '&' | '\u{2028}' | '\u{2029}'))
+    {
+        return raw;
+    }
+    let mut out = String::with_capacity(raw.len() + 16);
+    for ch in raw.chars() {
+        match ch {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 pub fn decode_string_map(s: &str) -> Result<BTreeMap<String, String>, String> {

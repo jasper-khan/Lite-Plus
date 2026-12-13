@@ -1164,15 +1164,17 @@ fn parse_uri_share(raw: &str) -> Option<SubNode> {
         }
         port = p as i32;
     }
-    let q: HashMap<String, String> = u
+    let q: Vec<(String, String)> = u
         .query_pairs()
-        .map(|(k, v)| (k.to_ascii_lowercase(), v.into_owned()))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
+    // Match Go url.Values.Get: exact-case key match, first occurrence wins.
     let first_q = |keys: &[&str]| -> String {
         for k in keys {
-            if let Some(v) = q.get(*k) {
-                if !v.trim().is_empty() {
-                    return v.trim().to_string();
+            if let Some((_, v)) = q.iter().find(|(qk, _)| qk == k) {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
                 }
             }
         }

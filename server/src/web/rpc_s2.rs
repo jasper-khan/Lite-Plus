@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Timelike, Utc};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -17,12 +17,12 @@ use crate::database::metricstore::{
 };
 use crate::database::models::{Client, GpuRecord, PingRecord, Record};
 use crate::database::trafficledger::{
-    add_beijing_days, apply_adjustment, apply_hourly_adjustment, beijing_day, billable_usage,
-    day_key, shift_cumulative_counter, SignedUsage, Usage, DASHBOARD_HISTORY_DAYS,
+    apply_adjustment, apply_hourly_adjustment, billable_usage, shift_cumulative_counter,
+    SignedUsage, Usage, DASHBOARD_HISTORY_DAYS,
 };
 use crate::metric::{
     ceil_standard_interval, AggregatePoint, AggregateQuery, Aggregation, Definition, Driver, Order,
-    Query as MetricQuery, SeriesSummary,
+    PingDistribution, Query as MetricQuery, SeriesSummary,
 };
 use crate::protocol::v2;
 use crate::rpc::{
@@ -30,7 +30,10 @@ use crate::rpc::{
     INVALID_PARAMS, INVALID_REQUEST, ROLE_ADMIN, UNAUTHENTICATED,
 };
 use crate::utils::{expiry, selfupdate, timeutil, trafficreset};
-use crate::web::jsonrpc::{build_database_status, deny_api_key, DatabaseStatusResponse};
+use crate::web::jsonrpc::{
+    build_database_status, deny_api_key, load_dashboard_timezone, DatabaseStatusResponse,
+};
+use crate::web::public_ui;
 use crate::web::state::AppState;
 
 const DEFAULT_METRIC_QUERY_POINTS: usize = 500;
@@ -928,6 +931,10 @@ struct ThemeNode {
     traffic_reset_at: String,
     effective_traffic_limit: i64,
     effective_traffic_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remaining_value: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    remaining_value_currency: String,
 }
 
 fn apply_theme_traffic_compatibility(nodes: &mut [Client]) {
@@ -1038,6 +1045,8 @@ fn to_theme_node(node: Client, now: DateTime<Utc>) -> ThemeNode {
         traffic_reset_at: reset_at,
         effective_traffic_limit: node.effective_traffic_limit,
         effective_traffic_type: node.effective_traffic_type,
+        remaining_value: None,
+        remaining_value_currency: String::new(),
     }
 }
 
@@ -1046,7 +1055,7 @@ fn handle_common_get_nodes(
     meta: &ContextMeta,
     req: &JsonRpcRequest,
 ) -> Result<Value, JsonRpcError> {
-    let target_uuid = req.get_param_str("uuid").unwrap_or_default();
+    let target_uuid = req.get_param_str_or_pos("uuid", 0).unwrap_or_default();
     let mut cinfo = state.clients.get_all_client_basic_info().map_err(|e| {
         JsonRpcError::new(INTERNAL_ERROR, "Failed to get client info", Some(json!(e)))
     })?;
@@ -1056,6 +1065,10 @@ fn handle_common_get_nodes(
         .config
         .get_bool_no_write(config::SEND_IP_ADDR_TO_GUEST_KEY, false);
     let now = Utc::now();
+    let remaining_map = state
+        .billing
+        .remaining_by_client(Some(now))
+        .unwrap_or_default();
     let nodes: Vec<ThemeNode> = cinfo
         .into_iter()
         .filter(|n| admin || !n.hidden)
@@ -1065,7 +1078,15 @@ fn handle_common_get_nodes(
             } else {
                 redact_guest_client(n, send_ip)
             };
-            to_theme_node(redacted, now)
+            let mut dto = to_theme_node(redacted, now);
+            if let Some(rem) = remaining_map.get(&dto.uuid) {
+                let val = rem.value.trim();
+                if !val.is_empty() {
+                    dto.remaining_value = Some(val.to_string());
+                    dto.remaining_value_currency = rem.currency.trim().to_string();
+                }
+            }
+            dto
         })
         .collect();
 
@@ -2933,17 +2954,15 @@ async fn handle_public_query_metrics(
             }
 
             for mut split in split_public_metric_series(item) {
-                if (metric_key == METRIC_PING_LATENCY || metric_key == METRIC_PING_LOSS)
-                    && !ping_task_map.is_empty()
-                {
-                    if let Some(tid) = split.tags.get("task_id") {
-                        if let Some(t) = ping_task_map.get(tid) {
-                            if !t.applies_to_client(&split.entity_id) {
-                                continue;
-                            }
-                        } else {
-                            continue;
-                        }
+                if metric_key == METRIC_PING_LATENCY || metric_key == METRIC_PING_LOSS {
+                    let Some(tid) = split.tags.get("task_id").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                        continue;
+                    };
+                    let Some(t) = ping_task_map.get(tid) else {
+                        continue;
+                    };
+                    if !t.applies_to_client(&split.entity_id) {
+                        continue;
                     }
                 }
                 if fill_empty {
@@ -3091,9 +3110,20 @@ async fn handle_public_get_ping_metric_stats(
         let summary = store.ping_series_summary(&aq, now).await.map_err(|e| {
             JsonRpcError::new(INTERNAL_ERROR, format!("Failed to query ping stats: {e}"), None)
         })?;
+        let distributions = store
+            .ping_task_distributions(entity_id, start, end, now)
+            .await
+            .map_err(|e| {
+                JsonRpcError::new(
+                    INTERNAL_ERROR,
+                    format!("Failed to query ping distributions: {e}"),
+                    None,
+                )
+            })?;
         stats.extend(build_ping_stats_from_summary(
             entity_id,
             &summary,
+            &distributions,
             &task_map,
             &task_filter,
         ));
@@ -3157,9 +3187,39 @@ fn group_agg_by_task(points: &[AggregatePoint]) -> HashMap<String, Vec<Aggregate
     out
 }
 
+fn valid_ping_latency_points(
+    points: &[AggregatePoint],
+    loss_by_bucket: &HashMap<i64, f64>,
+    loss_avail: bool,
+) -> Vec<(AggregatePoint, usize)> {
+    let mut out = Vec::with_capacity(points.len());
+    for p in points {
+        if p.count == 0 || p.value < 0.0 || !p.value.is_finite() {
+            continue;
+        }
+        let weight = if loss_avail {
+            let ratio = loss_by_bucket
+                .get(&p.bucket.timestamp_nanos_opt().unwrap_or(0))
+                .copied()
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let valid = ((p.count as f64) * (1.0 - ratio)).round() as usize;
+            if valid == 0 {
+                continue;
+            }
+            valid
+        } else {
+            p.count
+        };
+        out.push((p.clone(), weight));
+    }
+    out
+}
+
 fn build_ping_stats_from_summary(
     entity_id: &str,
     summary: &SeriesSummary,
+    distributions: &HashMap<String, PingDistribution>,
     task_map: &HashMap<String, PingTaskInfo>,
     task_filter: &HashSet<String>,
 ) -> Vec<PingMetricTaskStatsDto> {
@@ -3167,16 +3227,13 @@ fn build_ping_stats_from_summary(
     let min_g = group_agg_by_task(&summary.min);
     let max_g = group_agg_by_task(&summary.max);
     let last_g = group_agg_by_task(&summary.last);
-    let p50_g = group_agg_by_task(&summary.p50);
-    let p99_g = group_agg_by_task(&summary.p99);
-    let std_g = group_agg_by_task(&summary.stddev);
     let loss_g = group_agg_by_task(&summary.loss);
     let loss_avail = loss_g
         .values()
         .any(|pts| pts.iter().any(|p| p.count > 0));
 
     let mut tids: HashSet<String> = HashSet::new();
-    for g in [&avg_g, &min_g, &max_g, &last_g, &p50_g, &p99_g, &std_g, &loss_g] {
+    for g in [&avg_g, &min_g, &max_g, &last_g, &loss_g] {
         for k in g.keys() {
             tids.insert(k.clone());
         }
@@ -3204,6 +3261,11 @@ fn build_ping_stats_from_summary(
         if total == 0 {
             continue;
         }
+        let loss_by_bucket: HashMap<i64, f64> = loss_pts
+            .iter()
+            .filter(|p| p.count > 0)
+            .map(|p| (p.bucket.timestamp_nanos_opt().unwrap_or(0), p.value))
+            .collect();
         let (loss_rate, valid, approx) = if loss_avail {
             let loss_cnt: f64 = loss_pts
                 .iter()
@@ -3225,52 +3287,57 @@ fn build_ping_stats_from_summary(
             (lost as f64 / total as f64 * 100.0, ok, true)
         };
 
-        let weighted = |pts: &[AggregatePoint]| -> Option<f64> {
-            let mut s = 0.0;
-            let mut c = 0usize;
-            for p in pts {
-                if p.count > 0 && p.value >= 0.0 {
-                    s += p.value * p.count as f64;
-                    c += p.count;
-                }
-            }
-            if c == 0 {
-                None
-            } else {
-                Some(metricstore::round_latency_ms(s / c as f64))
-            }
-        };
-
         let (avg, min_v, max_v, latest, p50, p99, stddev) = if valid == 0 {
             (None, None, None, None, None, None, None)
         } else {
-            let avg = weighted(avg_pts);
-            let min_v = min_g
-                .get(&tid)
-                .unwrap_or(&empty)
-                .iter()
-                .filter(|p| p.count > 0 && p.value >= 0.0)
-                .map(|p| p.value)
-                .reduce(f64::min)
-                .map(metricstore::round_latency_ms);
-            let max_v = max_g
-                .get(&tid)
-                .unwrap_or(&empty)
-                .iter()
-                .filter(|p| p.count > 0 && p.value >= 0.0)
-                .map(|p| p.value)
-                .reduce(f64::max)
-                .map(metricstore::round_latency_ms);
-            let latest = last_g
-                .get(&tid)
-                .unwrap_or(&empty)
-                .iter()
-                .filter(|p| p.count > 0 && p.value >= 0.0)
-                .max_by_key(|p| p.bucket)
-                .map(|p| metricstore::round_latency_ms(p.value));
-            let p50 = weighted(p50_g.get(&tid).unwrap_or(&empty));
-            let p99 = weighted(p99_g.get(&tid).unwrap_or(&empty));
-            let stddev = weighted(std_g.get(&tid).unwrap_or(&empty));
+            let valid_avg = valid_ping_latency_points(avg_pts, &loss_by_bucket, loss_avail);
+            let avg = {
+                let mut s = 0.0;
+                let mut c = 0usize;
+                for (p, w) in &valid_avg {
+                    s += p.value * (*w as f64);
+                    c += *w;
+                }
+                if c == 0 {
+                    None
+                } else {
+                    Some(metricstore::round_latency_ms(s / c as f64))
+                }
+            };
+            let min_v = valid_ping_latency_points(
+                min_g.get(&tid).unwrap_or(&empty),
+                &loss_by_bucket,
+                loss_avail,
+            )
+            .into_iter()
+            .map(|(p, _)| p.value)
+            .reduce(f64::min)
+            .map(metricstore::round_latency_ms);
+            let max_v = valid_ping_latency_points(
+                max_g.get(&tid).unwrap_or(&empty),
+                &loss_by_bucket,
+                loss_avail,
+            )
+            .into_iter()
+            .map(|(p, _)| p.value)
+            .reduce(f64::max)
+            .map(metricstore::round_latency_ms);
+            let latest = valid_ping_latency_points(
+                last_g.get(&tid).unwrap_or(&empty),
+                &loss_by_bucket,
+                loss_avail,
+            )
+            .into_iter()
+            .max_by_key(|(p, _)| p.bucket)
+            .map(|(p, _)| metricstore::round_latency_ms(p.value));
+            let (p50, p99, stddev) = match distributions.get(&tid) {
+                Some(d) if d.ok => (
+                    Some(metricstore::round_latency_ms(d.p50)),
+                    Some(metricstore::round_latency_ms(d.p99)),
+                    Some(metricstore::round_latency_ms(d.stddev)),
+                ),
+                _ => (None, None, None),
+            };
             (avg, min_v, max_v, latest, p50, p99, stddev)
         };
 
@@ -3529,7 +3596,7 @@ fn handle_admin_get_client(
     state: &AppState,
     req: &JsonRpcRequest,
 ) -> Result<Value, JsonRpcError> {
-    let uuid = req.get_param_str("uuid").unwrap_or_default();
+    let uuid = req.get_param_str_or_pos("uuid", 0).unwrap_or_default();
     if uuid.is_empty() {
         return Err(JsonRpcError::new(
             INVALID_PARAMS,
@@ -3859,16 +3926,7 @@ fn dashboard_usage_percent(used: i64, total: i64) -> f64 {
 }
 
 fn server_detail_url(state: &AppState, uuid: &str) -> String {
-    let theme = state
-        .config
-        .get_string_no_write(config::THEME_KEY, "default")
-        .trim()
-        .to_ascii_lowercase();
-    if theme.is_empty() || theme == "default" || theme == "lite-theme" {
-        format!("/nodes/{uuid}")
-    } else {
-        format!("/instance/{uuid}")
-    }
+    public_ui::active_theme_navigation(&state.db.data_dir, &state.config).server_detail_url(uuid, 0)
 }
 
 fn parse_dashboard_summary_sections(req: &JsonRpcRequest) -> HashSet<String> {
@@ -4084,10 +4142,11 @@ async fn load_dashboard_traffic_summary(
     ranking_limit: usize,
     store_today_cache: bool,
 ) -> Result<DashboardTrafficSummary, String> {
-    let today = beijing_day(now);
-    let start = add_beijing_days(today, -(DASHBOARD_HISTORY_DAYS - 1));
-    let start_key = day_key(start);
-    let today_key = day_key(today);
+    let tz = load_dashboard_timezone(state);
+    let today = timeutil::day_start_utc_in(tz, now);
+    let start = timeutil::add_days_in(tz, today, -(DASHBOARD_HISTORY_DAYS - 1));
+    let start_key = timeutil::format_date_in(tz, start);
+    let today_key = timeutil::format_date_in(tz, today);
 
     let rows: Vec<(String, String, i64, i64)> = state.db.with_conn(|conn| {
         let mut stmt = conn.prepare(
@@ -4111,7 +4170,7 @@ async fn load_dashboard_traffic_summary(
 
     let adjustments = state
         .traffic_ledger
-        .daily_adjustments(start, add_beijing_days(today, 1))?;
+        .daily_adjustments(start, timeutil::add_days_in(tz, today, 1))?;
 
     let client_ids: Vec<String> = client_list.iter().map(|c| c.uuid.clone()).collect();
     let (today_usage, today_hourly) = state
@@ -4124,8 +4183,8 @@ async fn load_dashboard_traffic_summary(
         .map(|c| (c.uuid.as_str(), c))
         .collect();
 
-    let bj_now = now.with_timezone(&timeutil::beijing_offset());
-    let mut hourly: Vec<DashboardTrafficHour> = (0..=(bj_now.hour() as usize))
+    let local_now = now.with_timezone(&tz);
+    let mut hourly: Vec<DashboardTrafficHour> = (0..=(local_now.hour() as usize))
         .map(|h| DashboardTrafficHour {
             hour: format!("{h:02}:00"),
             up: 0,
@@ -4136,7 +4195,7 @@ async fn load_dashboard_traffic_summary(
     let mut daily: Vec<DashboardTrafficDay> = Vec::with_capacity(DASHBOARD_HISTORY_DAYS as usize);
     let mut day_idx: HashMap<String, usize> = HashMap::new();
     for offset in 0..DASHBOARD_HISTORY_DAYS {
-        let k = day_key(add_beijing_days(start, offset));
+        let k = timeutil::format_date_in(tz, timeutil::add_days_in(tz, start, offset));
         day_idx.insert(k.clone(), daily.len());
         daily.push(DashboardTrafficDay {
             day: k,
@@ -4203,7 +4262,7 @@ async fn load_dashboard_traffic_summary(
 
         if let Some(h_list) = today_hourly.get(&client.uuid) {
             for h in apply_hourly_adjustment(h_list, adj, now) {
-                let hr = h.hour.with_timezone(&timeutil::beijing_offset()).hour() as usize;
+                let hr = h.hour.with_timezone(&tz).hour() as usize;
                 if hr < hourly.len() {
                     hourly[hr].up += h.usage.up;
                     hourly[hr].down += h.usage.down;
@@ -4392,12 +4451,8 @@ fn dashboard_ping_task_name(task: &PingTaskInfo) -> String {
 }
 
 fn server_detail_url_with_task(state: &AppState, uuid: &str, task_id: u64) -> String {
-    let base = server_detail_url(state, uuid);
-    if task_id > 0 {
-        format!("{base}?ping_task={task_id}")
-    } else {
-        base
-    }
+    public_ui::active_theme_navigation(&state.db.data_dir, &state.config)
+        .server_detail_url(uuid, task_id)
 }
 
 async fn load_dashboard_latency(
@@ -4946,16 +5001,12 @@ async fn handle_admin_get_dashboard_traffic_day(
     }
     let parsed_date = NaiveDate::parse_from_str(&raw_day, "%Y-%m-%d")
         .map_err(|_| JsonRpcError::new(INVALID_PARAMS, "invalid day", None))?;
-    let bj = timeutil::beijing_offset();
-    let day_utc = bj
-        .from_local_datetime(&parsed_date.and_hms_opt(0, 0, 0).unwrap())
-        .single()
-        .ok_or_else(|| JsonRpcError::new(INVALID_PARAMS, "invalid day", None))?
-        .with_timezone(&Utc);
+    let tz = load_dashboard_timezone(state);
+    let day_utc = timeutil::local_midnight_utc(tz, parsed_date);
 
     let now = Utc::now();
-    let today = beijing_day(now);
-    let start = add_beijing_days(today, -(DASHBOARD_HISTORY_DAYS - 1));
+    let today = timeutil::day_start_utc_in(tz, now);
+    let start = timeutil::add_days_in(tz, today, -(DASHBOARD_HISTORY_DAYS - 1));
     if day_utc < start || day_utc > today {
         return Err(JsonRpcError::new(
             INVALID_PARAMS,
@@ -4964,7 +5015,7 @@ async fn handle_admin_get_dashboard_traffic_day(
         ));
     }
 
-    let key = day_key(day_utc);
+    let key = timeutil::format_date_in(tz, day_utc);
     if day_utc == today {
         let cached = {
             let g = state.dashboard_today_cache.lock().unwrap();
@@ -5030,7 +5081,7 @@ async fn handle_admin_get_dashboard_traffic_day(
 
     let adjustments: HashMap<String, SignedUsage> = state
         .traffic_ledger
-        .daily_adjustments(day_utc, add_beijing_days(day_utc, 1))
+        .daily_adjustments(day_utc, timeutil::add_days_in(tz, day_utc, 1))
         .map_err(|e| JsonRpcError::new(INTERNAL_ERROR, e, None))?;
 
     let items: Vec<DashboardTrafficRankItem> = client_list
@@ -5221,13 +5272,18 @@ fn resolve_self_update_capability(state: &AppState) -> selfupdate::Capability {
     if !cap.supported {
         return cap;
     }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    if !selfupdate::configured_database_within(&state.db.db_path, &state.db.data_dir, &cwd) {
+        cap.supported = false;
+        cap.reason = "unsupported_layout".to_string();
+        return cap;
+    }
     let cfg: MetricStoreConfig = state.metrics.load_config();
     if metricstore::resolve_driver_from_config(&cfg.driver, &cfg.dsn) != Driver::SQLite {
         cap.supported = false;
         cap.reason = "external_metric_database".to_string();
         return cap;
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     if !selfupdate::path_within_data(&cfg.dsn, &state.db.data_dir, &cwd) {
         cap.supported = false;
         cap.reason = "metrics_database_outside_data_directory".to_string();
@@ -5251,7 +5307,13 @@ async fn handle_admin_start_self_update(
             Some(serde_json::to_value(cap).unwrap_or(Value::Null)),
         ));
     }
-    let result = selfupdate::prepare_and_launch(&version, &version_hash)
+    let active_listen = state.http_listen.lock().unwrap().clone();
+    let result = selfupdate::prepare_and_launch_with_context(
+        &version,
+        &version_hash,
+        Some(&active_listen),
+        Some(&state.db.db_path),
+    )
         .await
         .map_err(|e| {
             JsonRpcError::new(

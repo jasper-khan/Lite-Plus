@@ -96,12 +96,52 @@ impl JsonRpcRequest {
     pub fn get_param_str(&self, name: &str) -> Option<String> {
         let map = self.params.as_ref()?.as_object()?;
         let v = map.get(name)?;
-        if let Some(s) = v.as_str() {
-            Some(s.to_string())
-        } else if v.is_number() || v.is_boolean() {
-            Some(v.to_string())
-        } else {
-            None
+        value_as_param_str(v)
+    }
+
+    /// Reads a parameter by object key, or positionally from an array (`params[pos]`)
+    /// or single scalar (`pos == 0`), matching Go `pkg/rpc/request.go:BindParams`.
+    pub fn get_param_or_pos(&self, name: &str, pos: usize) -> Option<&Value> {
+        let p = self.params.as_ref()?;
+        match p {
+            Value::Object(map) => map.get(name),
+            Value::Array(arr) => arr.get(pos),
+            Value::Null => None,
+            scalar => (pos == 0).then_some(scalar),
+        }
+    }
+
+    pub fn get_param_str_or_pos(&self, name: &str, pos: usize) -> Option<String> {
+        self.get_param_or_pos(name, pos).and_then(value_as_param_str)
+    }
+
+    pub fn get_param_bool_or_pos(&self, name: &str, pos: usize) -> Option<bool> {
+        self.get_param_or_pos(name, pos).and_then(Value::as_bool)
+    }
+
+    /// Converts object, positional array, or scalar `params` into a JSON object mapped
+    /// by field declaration order, matching Go `BindParams`.
+    pub fn bind_positional_params(&self, fields: &[&str]) -> Value {
+        let Some(p) = self.params.as_ref() else {
+            return Value::Object(serde_json::Map::new());
+        };
+        match p {
+            Value::Object(_) => p.clone(),
+            Value::Array(arr) => {
+                let mut map = serde_json::Map::new();
+                for (name, val) in fields.iter().zip(arr.iter()) {
+                    map.insert((*name).to_string(), val.clone());
+                }
+                Value::Object(map)
+            }
+            Value::Null => Value::Object(serde_json::Map::new()),
+            scalar => {
+                let mut map = serde_json::Map::new();
+                if let Some(&first) = fields.first() {
+                    map.insert(first.to_string(), scalar.clone());
+                }
+                Value::Object(map)
+            }
         }
     }
 
@@ -111,6 +151,16 @@ impl JsonRpcRequest {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default()
+    }
+}
+
+fn value_as_param_str(v: &Value) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        Some(s.to_string())
+    } else if v.is_number() || v.is_boolean() {
+        Some(v.to_string())
+    } else {
+        None
     }
 }
 
@@ -463,10 +513,7 @@ impl RpcRegistry {
                 let reg_weak = reg_methods.clone();
                 Box::pin(async move {
                     let show_internal = req
-                        .params
-                        .as_ref()
-                        .and_then(|v| v.get("internal"))
-                        .and_then(Value::as_bool)
+                        .get_param_bool_or_pos("internal", 0)
                         .unwrap_or(false);
                     let list = reg_weak
                         .upgrade()
@@ -519,7 +566,7 @@ impl RpcRegistry {
             Arc::new(move |_meta, req| {
                 let reg_weak = reg_help.clone();
                 Box::pin(async move {
-                    let target = req.get_param_str("method").unwrap_or_default();
+                    let target = req.get_param_str_or_pos("method", 0).unwrap_or_default();
                     let Some(r) = reg_weak.upgrade() else {
                         return Err(JsonRpcError::new(INTERNAL_ERROR, "registry dropped", None));
                     };

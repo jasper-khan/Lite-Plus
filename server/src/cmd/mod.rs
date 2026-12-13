@@ -283,7 +283,7 @@ pub async fn run_server(
     let data_dir = resolve_data_dir(db_file);
 
     // Apply any staged backup restore BEFORE opening SQLite databases
-    match backup::apply_pending_backup_restore(&data_dir) {
+    match backup::apply_pending_backup_restore_for_db(&data_dir, Some(Path::new(db_file))) {
         Ok(true) => log::info("backup", "Applied staged backup restore on startup"),
         Ok(false) => {}
         Err(e) => {
@@ -305,6 +305,7 @@ pub async fn run_server(
 
     let db = Arc::new(DbCore::open(db_file, &data_dir)?);
     let state = AppState::initialize(Arc::clone(&db))?;
+    *state.http_listen.lock().unwrap() = listen_addr.clone();
     state
         .auto_exit_on_backup_restore
         .store(true, Ordering::Relaxed);
@@ -326,22 +327,21 @@ pub async fn run_server(
         let ctrl_wait = Arc::clone(&ctrl);
         let completed_by_user = Arc::new(AtomicBool::new(false));
         let completed_flag = Arc::clone(&completed_by_user);
-        let shutdown_signal = async move {
-            tokio::select! {
-                _ = ctrl_wait.wait_done() => {
-                    completed_flag.store(true, Ordering::SeqCst);
-                }
-                _ = shutdown_signal_future() => {
-                    completed_flag.store(false, Ordering::SeqCst);
-                }
-            }
-        };
-
-        axum::serve(
+        serve_with_bounded_shutdown(
             listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
+            router,
+            async move {
+                tokio::select! {
+                    _ = ctrl_wait.wait_done() => {
+                        completed_flag.store(true, Ordering::SeqCst);
+                    }
+                    _ = shutdown_signal_future() => {
+                        completed_flag.store(false, Ordering::SeqCst);
+                    }
+                }
+            },
+            Duration::from_secs(10),
         )
-        .with_graceful_shutdown(shutdown_signal)
         .await
         .map_err(|e| format!("install server error: {e}"))?;
 
@@ -355,8 +355,42 @@ pub async fn run_server(
         );
     }
 
-    // Initialize async metric store, batcher, migrations, GeoIP, Billing, Notifier & S3 schedules
-    state.init_async_stores().await?;
+    // 1. Initialize stores/providers (pure setup, no background schedules or outbound side effects yet)
+    if let Err(e) = state.init_stores_before_bind().await {
+        if backup::has_pending_restore(&state.db.data_dir) {
+            let _ = backup::rollback_pending_restore(&state.db.data_dir);
+        }
+        return Err(e);
+    }
+
+    let router = build_router(Arc::clone(&state));
+    state
+        .https_mgr
+        .set_router_and_http_listen(router.clone(), listen_addr.clone());
+
+    // 2. Bind HTTP listener BEFORE committing restore or starting background workers
+    let listener = match tokio::net::TcpListener::bind(&listen_addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            if backup::has_pending_restore(&state.db.data_dir) {
+                let _ = backup::rollback_pending_restore(&state.db.data_dir);
+            }
+            return Err(format!("bind {listen_addr}: {e}"));
+        }
+    };
+
+    // 3. Commit staged backup restore (fatal on failure with rollback, matching Go CommitRestore)
+    if backup::has_pending_restore(&state.db.data_dir) {
+        if let Err(e) = backup::commit_pending_restore(&state.db.data_dir, &state.accounts) {
+            drop(listener);
+            let _ = backup::rollback_pending_restore(&state.db.data_dir);
+            return Err(format!("commit pending backup restore failed: {e}"));
+        }
+        state.remotectl.revoke_all();
+    }
+
+    // 4. Start background batcher, schedules, cron jobs, subhttp, HTTPS & cloudflared AFTER bind+commit
+    state.start_background_after_commit();
 
     // Register S3 cron jobs matching Go cmd/app.go
     {
@@ -597,22 +631,6 @@ pub async fn run_server(
     let theme_auto_handle =
         crate::web::api_admin::spawn_theme_auto_update(Arc::clone(&state), stop_rx.clone());
 
-    let router = build_router(Arc::clone(&state));
-    state
-        .https_mgr
-        .set_router_and_http_listen(router.clone(), listen_addr.clone());
-
-    let listener = tokio::net::TcpListener::bind(&listen_addr)
-        .await
-        .map_err(|e| format!("bind {listen_addr}: {e}"))?;
-
-    if backup::has_pending_restore(&state.db.data_dir) {
-        if let Err(e) = backup::commit_pending_restore(&state.db.data_dir, &state.accounts) {
-            log::warn("backup", &format!("commit pending backup restore failed: {e}"));
-        }
-        state.remotectl.revoke_all();
-    }
-
     match crate::utils::httpsserver::HttpsManager::load_settings(&state.config) {
         Ok(https_settings) => {
             if let Err(e) = state
@@ -640,11 +658,12 @@ pub async fn run_server(
         ),
     );
 
-    axum::serve(
+    serve_with_bounded_shutdown(
         listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
+        router,
+        shutdown_signal_future(),
+        Duration::from_secs(10),
     )
-    .with_graceful_shutdown(shutdown_signal_future())
     .await
     .map_err(|e| format!("http server error: {e}"))?;
 
@@ -679,6 +698,53 @@ pub async fn run_server(
     auditlog::event(&state.db, "", "", "info", "audit.server_shutdown", None);
     log::info("server", "Server shutdown complete");
     Ok(())
+}
+
+async fn serve_with_bounded_shutdown<F>(
+    listener: tokio::net::TcpListener,
+    router: axum::Router,
+    signal: F,
+    grace_timeout: Duration,
+) -> Result<(), std::io::Error>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let (grace_tx, grace_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut serve_handle = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = grace_rx.await;
+        })
+        .await
+    });
+
+    tokio::select! {
+        res = &mut serve_handle => {
+            return match res {
+                Ok(io_res) => io_res,
+                Err(e) => Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())),
+            };
+        }
+        _ = signal => {
+            let _ = grace_tx.send(());
+        }
+    }
+
+    match tokio::time::timeout(grace_timeout, &mut serve_handle).await {
+        Ok(Ok(io_res)) => io_res,
+        Ok(Err(e)) => Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())),
+        Err(_) => {
+            log::warn(
+                "server",
+                "HTTP graceful shutdown timed out after 10s; aborting remaining connections",
+            );
+            serve_handle.abort();
+            Ok(())
+        }
+    }
 }
 
 async fn shutdown_signal_future() {

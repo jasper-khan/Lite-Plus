@@ -11,6 +11,14 @@ use crate::database::models::ManagedThemeConfigurationItem;
 use crate::web::public_ui::{find_theme_manifest_in_dir, DEFAULT_THEME};
 
 pub fn get_public_info(db: &DbCore, cfg: &ConfigStore) -> Result<Map<String, Value>, String> {
+    get_public_info_with_retention(db, cfg, None)
+}
+
+pub fn get_public_info_with_retention(
+    db: &DbCore,
+    cfg: &ConfigStore,
+    retention: Option<(bool, i64)>,
+) -> Result<Map<String, Value>, String> {
     let mut cst = cfg.get_settings()?;
     let all = cfg.get_all().unwrap_or_default();
 
@@ -62,9 +70,7 @@ pub fn get_public_info(db: &DbCore, cfg: &ConfigStore) -> Result<Map<String, Val
         })
         .unwrap_or(false);
 
-    // Retention summary default before Batch S2 metricstore arrives: 30 days (720h), all_positive=true.
-    let retention_max_days: i64 = 30;
-    let retention_all_positive = true;
+    let (retention_all_positive, retention_max_days) = retention.unwrap_or((true, 30));
 
     let mut out = Map::new();
     out.insert("sitename".into(), json!(cst.sitename));

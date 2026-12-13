@@ -1031,11 +1031,12 @@ fn bearer_token(headers: &HeaderMap) -> String {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .trim();
-    if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("bearer ") {
-        raw[7..].trim().to_string()
-    } else {
-        String::new()
+    if let Some(head) = raw.get(..7) {
+        if head.eq_ignore_ascii_case("bearer ") {
+            return raw.get(7..).unwrap_or("").trim().to_string();
+        }
     }
+    String::new()
 }
 
 fn is_site_api_key(state: &AppState, headers: &HeaderMap) -> bool {

@@ -1,14 +1,17 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::Body;
-use axum::extract::{Extension, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, Extension, Path as AxumPath, State};
 use axum::http::Request;
-use axum::middleware;
+use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{any, get, patch, post, put};
 use axum::Router;
 
 use crate::utils::httpsserver::https_redirect_middleware;
+use crate::utils::{log, requestscheme};
 use crate::web::api_admin;
 use crate::web::api_admin_s2;
 use crate::web::api_client;
@@ -960,6 +963,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             Arc::clone(&state),
             https_redirect_middleware,
         ))
+        .layer(middleware::from_fn(http_access_log_middleware))
         .with_state(state)
 }
 
@@ -975,6 +979,31 @@ pub fn build_install_router(state: Arc<AppState>, ctrl: Arc<InstallController>) 
     ctrl.router()
         .merge(ui)
         .layer(middleware::from_fn(install::first_run_install_redirect))
+        .layer(middleware::from_fn(http_access_log_middleware))
+}
+
+async fn http_access_log_middleware(req: Request<Body>, next: Next) -> Response {
+    let start = Instant::now();
+    let method = req.method().clone();
+    // Match Go GinLogger: log path without query string to avoid leaking tokens in query params.
+    let path = req.uri().path().to_string();
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0);
+    let client_ip = requestscheme::client_ip(req.headers(), peer);
+    let resp = next.run(req).await;
+    let status = resp.status().as_u16();
+    let elapsed = start.elapsed();
+    let msg = format!("{status} {method} {path} | {client_ip} | {elapsed:?}");
+    if status >= 500 {
+        log::error("http", &msg);
+    } else if status >= 400 {
+        log::warn("http", &msg);
+    } else {
+        log::info("http", &msg);
+    }
+    resp
 }
 
 async fn bridge_get_settings(
