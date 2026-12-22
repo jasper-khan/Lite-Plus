@@ -44,7 +44,7 @@ func ingestBasicInfo(uuid string, info map[string]interface{}, fallbackIP string
 	return saveClientBasicInfo(info, uuid, fallbackIP)
 }
 
-func ingestMCPCapability(uuid string, params v2.PullParams) {
+func ingestAgentCapabilities(uuid string, params v2.PullParams) {
 	clients.SetVLESSReverseCapability(uuid, slices.Contains(params.Capabilities, v2.CapabilityVLESSReverse))
 	firewall := false
 	protection := false

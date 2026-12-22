@@ -22,7 +22,6 @@ func TestZipDirectoryExcludesTransientTransferDirs(t *testing.T) {
 	}
 
 	mustWrite("theme/custom/index.html", "<h1>ok</h1>")
-	mustWrite(".mcp_transfers/tr_1234567890ab.part", "large transient transfer")
 	mustWrite(".uploading/session-1/chunk-0", "transient upload chunk")
 
 	archivePath := filepath.Join(t.TempDir(), "backup.zip")
@@ -38,7 +37,7 @@ func TestZipDirectoryExcludesTransientTransferDirs(t *testing.T) {
 
 	seenTheme := false
 	for _, entry := range reader.File {
-		if strings.HasPrefix(entry.Name, ".mcp_transfers") || strings.HasPrefix(entry.Name, ".uploading") {
+		if strings.HasPrefix(entry.Name, ".uploading") {
 			t.Fatalf("transient directory leaked into backup archive: %s", entry.Name)
 		}
 		if entry.Name == "theme/custom/index.html" {

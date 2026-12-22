@@ -160,7 +160,6 @@ func deleteClient(db *gorm.DB, clientUuid string) (bool, error) {
 			"traffic cycle first days":        &models.TrafficCycleFirstDay{},
 			"traffic calibration adjustments": &models.TrafficCalibrationAdjustment{},
 			"ping loss notifications":         &models.PingLossNotification{},
-			"task results":                    &models.TaskResult{},
 			"deployment profile":              &models.ClientDeploymentProfile{},
 			"firewall intent":                 &models.ClientFirewallIntent{},
 			"protection config":               &models.ClientProtectionConfig{},
@@ -229,29 +228,6 @@ func deleteClient(db *gorm.DB, clientUuid string) (bool, error) {
 			}
 			if err := tx.Model(&models.LoadNotification{}).Where("id = ?", notification.Id).Update("clients", remaining).Error; err != nil {
 				return fmt.Errorf("remove client from load notification %d: %w", notification.Id, err)
-			}
-		}
-
-		var commandTasks []models.Task
-		if err := tx.Select("task_id", "clients").Find(&commandTasks).Error; err != nil {
-			return fmt.Errorf("find client command tasks: %w", err)
-		}
-		for _, task := range commandTasks {
-			remaining, changed := removeClientUUID(task.Clients, clientUuid)
-			if !changed {
-				continue
-			}
-			if len(remaining) == 0 {
-				if err := tx.Where("task_id = ?", task.TaskId).Delete(&models.TaskResult{}).Error; err != nil {
-					return fmt.Errorf("delete command task %s results: %w", task.TaskId, err)
-				}
-				if err := tx.Where("task_id = ?", task.TaskId).Delete(&models.Task{}).Error; err != nil {
-					return fmt.Errorf("delete empty command task %s: %w", task.TaskId, err)
-				}
-				continue
-			}
-			if err := tx.Model(&models.Task{}).Where("task_id = ?", task.TaskId).Update("clients", remaining).Error; err != nil {
-				return fmt.Errorf("remove client from command task %s: %w", task.TaskId, err)
 			}
 		}
 
@@ -333,7 +309,11 @@ func saveClientInfoWithAutoOrder(db *gorm.DB, update map[string]interface{}, aut
 		return fmt.Errorf("no fields to update")
 	}
 
+	// Drop retired remote/MCP fields so older agents still report cleanly on fresh DBs.
+	delete(update, "remote_control_enabled")
 	delete(update, "remote_control_protected")
+	delete(update, "mcp_full")
+	delete(update, "mcp_full_version")
 	update["updated_at"] = time.Now().UTC()
 
 	toFloat64 := func(value interface{}) (float64, bool) {
@@ -414,11 +394,6 @@ func saveClientInfoWithAutoOrder(db *gorm.DB, update map[string]interface{}, aut
 	if value, exists := update["remote_protocol"]; exists {
 		if numericValue, ok := toFloat64(value); ok {
 			update["remote_protocol"] = int(numericValue)
-		}
-	}
-	if value, exists := update["mcp_full_version"]; exists {
-		if numericValue, ok := toFloat64(value); ok {
-			update["mcp_full_version"] = int(numericValue)
 		}
 	}
 
@@ -640,54 +615,6 @@ func DisplayName(uuid string) string {
 		return uuid
 	}
 	return strings.TrimSpace(client.Name)
-}
-
-const uuidQueryChunkSize = 400
-
-func GetClientsByUUIDs(uuids []string) (map[string]models.Client, error) {
-	return getClientsByUUIDs(dbcore.GetDBInstance(), uuids)
-}
-
-func getClientsByUUIDs(db *gorm.DB, uuids []string) (map[string]models.Client, error) {
-	out := make(map[string]models.Client, len(uuids))
-	if len(uuids) == 0 {
-		return out, nil
-	}
-	seen := make(map[string]struct{}, len(uuids))
-	unique := make([]string, 0, len(uuids))
-	for _, uuid := range uuids {
-		if uuid == "" {
-			continue
-		}
-		if _, ok := seen[uuid]; ok {
-			continue
-		}
-		seen[uuid] = struct{}{}
-		unique = append(unique, uuid)
-	}
-	for i := 0; i < len(unique); i += uuidQueryChunkSize {
-		end := i + uuidQueryChunkSize
-		if end > len(unique) {
-			end = len(unique)
-		}
-		var rows []models.Client
-		err := db.Select(
-			"uuid",
-			"remote_protocol",
-			"remote_control_enabled",
-			"mcp_full",
-			"mcp_full_version",
-		).
-			Where("uuid IN ?", unique[i:end]).
-			Find(&rows).Error
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			out[row.UUID] = row
-		}
-	}
-	return out, nil
 }
 
 func GetClientTokenByUUID(uuid string) (token string, err error) {
@@ -1356,49 +1283,6 @@ func AdoptTrafficResetDay(clientUUID string, value interface{}) error {
 		invalidateClientListCache()
 	}
 	return err
-}
-
-var (
-	mcpCapabilityMu   sync.Mutex
-	mcpCapabilitySeen = map[string][2]int{}
-)
-
-// SetMCPCapability stores Agent-advertised MCP support. Pull is frequent, so
-// unchanged values are not written again.
-func SetMCPCapability(uuid string, full bool, version int) {
-	uuid = strings.TrimSpace(uuid)
-	if uuid == "" {
-		return
-	}
-	if !full {
-		version = 0
-	}
-	flag := 0
-	if full {
-		flag = 1
-	}
-	next := [2]int{flag, version}
-	mcpCapabilityMu.Lock()
-	prev, exists := mcpCapabilitySeen[uuid]
-	if exists && prev == next {
-		mcpCapabilityMu.Unlock()
-		return
-	}
-	mcpCapabilitySeen[uuid] = next
-	mcpCapabilityMu.Unlock()
-
-	db := dbcore.GetDBInstance()
-	if err := db.Model(&models.Client{}).Where("uuid = ?", uuid).Updates(map[string]any{
-		"mcp_full":         full,
-		"mcp_full_version": version,
-	}).Error; err != nil {
-		logger.Errorf("mcp", "failed to record MCP capability for %s: %v", uuid, err)
-		return
-	}
-	patchCachedClient(db, uuid, func(c *models.Client) {
-		c.MCPFull = full
-		c.MCPFullVersion = version
-	})
 }
 
 var (

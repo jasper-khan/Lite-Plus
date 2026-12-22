@@ -65,8 +65,6 @@ func TestCleanupOrphanedClientDataReconcilesHistoricalPingLossAssignments(t *tes
 		&models.PingTask{},
 		&models.PingLossNotification{},
 		&models.LoadNotification{},
-		&models.Task{},
-		&models.TaskResult{},
 	))
 	require.NoError(t, db.Create([]models.Client{
 		{UUID: "client-a", Token: "token-a"},
@@ -128,8 +126,6 @@ func TestCleanupOrphanedClientDataRepairsAllAssociations(t *testing.T) {
 		&models.TrafficCycleFirstDay{},
 		&models.LoadNotification{},
 		&models.LoadNotificationState{},
-		&models.Task{},
-		&models.TaskResult{},
 	))
 	for _, table := range []string{"records", "records_long_term", "gpu_records", "ping_records"} {
 		require.NoError(t, db.Exec("CREATE TABLE "+table+" (client TEXT NOT NULL, task_id INTEGER)").Error)
@@ -168,17 +164,6 @@ func TestCleanupOrphanedClientDataRepairsAllAssociations(t *testing.T) {
 	require.NoError(t, db.Create(&models.LoadNotificationState{
 		NotificationID: loadRules[0].Id, Client: "client-b", AlertActive: true,
 	}).Error)
-	commandTasks := []models.Task{
-		{TaskId: "shared", Clients: models.StringArray{"client-a", "deleted-client"}, Command: "uptime"},
-		{TaskId: "orphan", Clients: models.StringArray{"deleted-client"}, Command: "uptime"},
-	}
-	require.NoError(t, db.Create(&commandTasks).Error)
-	require.NoError(t, db.Create([]models.TaskResult{
-		{TaskId: "shared", Client: "client-a"},
-		{TaskId: "shared", Client: "deleted-client"},
-		{TaskId: "missing-task", Client: "client-a"},
-	}).Error)
-
 	require.NoError(t, cleanupOrphanedClientData(db))
 
 	var gotPingTask models.PingTask
@@ -193,14 +178,9 @@ func TestCleanupOrphanedClientDataRepairsAllAssociations(t *testing.T) {
 	require.Len(t, loadStates, 1)
 	assert.Equal(t, loadRules[0].Id, loadStates[0].NotificationID)
 	assert.Equal(t, "client-a", loadStates[0].Client)
-	var tasks []models.Task
-	require.NoError(t, db.Find(&tasks).Error)
-	require.Len(t, tasks, 1)
-	assert.Equal(t, "shared", tasks[0].TaskId)
-	assert.Equal(t, models.StringArray{"client-a"}, tasks[0].Clients)
 	for _, model := range []any{
 		&models.PingLossNotification{}, &models.OfflineNotification{},
-		&models.TrafficReportNotification{}, &models.TrafficDailyLedger{}, &models.TaskResult{},
+		&models.TrafficReportNotification{}, &models.TrafficDailyLedger{},
 	} {
 		var count int64
 		require.NoError(t, db.Model(model).Count(&count).Error)

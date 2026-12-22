@@ -70,7 +70,7 @@ func publicGetNodesInformation(ctx context.Context, _ *rpc.JsonRpcRequest) (any,
 		j++
 	}
 	clientList = clientList[:j]
-	return rpcClientsWithoutMCP(clientList), nil
+	return publicRPCClients(clientList), nil
 }
 
 func publicGetPublicSettings(ctx context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {

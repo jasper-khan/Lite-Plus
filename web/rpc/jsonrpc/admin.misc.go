@@ -139,18 +139,24 @@ func adminGetSettings(ctx context.Context, _ *rpc.JsonRpcRequest) (any, *rpc.Jso
 	return cst, nil
 }
 
+var retiredRemoteSettingKeys = []string{
+	"allow_remote_management",
+	"allow_mcp",
+	"mcp_default_duration_minutes",
+	"mcp_max_duration_minutes",
+	"mcp_max_concurrency",
+	"xtermjs_settings",
+}
+
 func stripRetiredAdminSettings(cst map[string]any) {
 	delete(cst, config.CloudflareTunnelTokenKey)
 	delete(cst, config.LowResourceModeKey)
 	delete(cst, config.SiteFactoryDefaultsKey)
 	delete(cst, metricstore.MetricDownsamplingEnabledKey)
 	delete(cst, config.AutoDiscoveryKeyKey)
-	delete(cst, config.AllowRemoteManagementKey)
-	delete(cst, config.AllowMCPKey)
-	delete(cst, config.MCPDefaultDurationMinKey)
-	delete(cst, config.MCPMaxDurationMinKey)
-	delete(cst, config.MCPMaxConcurrencyKey)
-	delete(cst, config.XtermjsSettingsKey)
+	for _, key := range retiredRemoteSettingKeys {
+		delete(cst, key)
+	}
 }
 
 // metricStoreConfigKeys 是与 metrics 独立数据库相关、需要触发连接测试 + 热重载的配置键。
@@ -256,12 +262,9 @@ func adminEditSettings(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 	delete(cfg, config.ReduceMotionKey)
 	delete(cfg, metricstore.MetricDownsamplingEnabledKey)
 	delete(cfg, config.AutoDiscoveryKeyKey)
-	delete(cfg, config.AllowRemoteManagementKey)
-	delete(cfg, config.AllowMCPKey)
-	delete(cfg, config.MCPDefaultDurationMinKey)
-	delete(cfg, config.MCPMaxDurationMinKey)
-	delete(cfg, config.MCPMaxConcurrencyKey)
-	delete(cfg, config.XtermjsSettingsKey)
+	for _, key := range retiredRemoteSettingKeys {
+		delete(cfg, key)
+	}
 
 	touchedMetric := metricKeysTouched(cfg)
 	if touchedMetric {

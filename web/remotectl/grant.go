@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	ScopeRemote     = "remote"
 	ScopeExec       = "exec"
 	GrantTTL        = 10 * time.Minute
 	grantSecretSize = 32
@@ -25,28 +24,13 @@ func init() {
 }
 
 var (
-	afterRevokeAll   func()
-	afterRevokeLogin func(loginSession string)
-)
-
-// AddRevokeAllListener runs after human remote grants are cleared globally.
-func AddRevokeAllListener(fn func()) {
-	afterRevokeAll = fn
-}
-
-// AddRevokeLoginListener runs after grants for one login session are cleared.
-func AddRevokeLoginListener(fn func(loginSession string)) {
-	afterRevokeLogin = fn
-}
-
-var (
 	ErrGrantRequired   = errors.New("remote grant is required")
 	ErrGrantInvalid    = errors.New("remote grant is invalid")
 	ErrGrantExpired    = errors.New("remote grant has expired")
 	ErrGrantScope      = errors.New("remote grant does not match this page")
 	ErrGrantPrincipal  = errors.New("remote grant does not match this login")
 	ErrGrantWorkspace  = errors.New("remote grant does not match this workspace")
-	ErrAPIKeyForbidden = errors.New("API keys cannot authorize remote management")
+	ErrAPIKeyForbidden = errors.New("API keys cannot authorize this action")
 )
 
 type storedGrant struct {
@@ -119,7 +103,7 @@ func prepareGrant(userUUID, loginSession, scope, pageID string, expires time.Tim
 		return preparedGrant{}, ErrGrantPrincipal
 	}
 	loginSession = accounts.SessionLookupKey(loginSession)
-	if scope != ScopeRemote && scope != ScopeExec {
+	if scope != ScopeExec {
 		return preparedGrant{}, ErrGrantScope
 	}
 	pageID = strings.TrimSpace(pageID)
@@ -157,14 +141,6 @@ func storeGrantLocked(prepared preparedGrant) (string, time.Time, error) {
 		epoch:        prepared.epoch,
 	}
 	return prepared.plain, prepared.expiresAt, nil
-}
-
-func ConsumeAndRotateGrant(plain, userUUID, loginSession, scope, pageID string) (string, time.Time, error) {
-	stored, err := lookupGrant(plain, userUUID, loginSession, scope, pageID, true)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	return issueGrant(stored.userUUID, stored.loginSession, stored.scope, stored.pageID, stored.expiresAt, stored.epoch)
 }
 
 func TakeExecGrant(plain, userUUID, loginSession, pageID string) (time.Time, uint64, error) {
@@ -281,12 +257,6 @@ func RevokeLogin(loginSession string) {
 		}
 	}
 	grantMu.Unlock()
-	if CloseLoginSessions != nil {
-		CloseLoginSessions(loginSession)
-	}
-	if afterRevokeLogin != nil {
-		afterRevokeLogin(loginSession)
-	}
 }
 
 func RevokeUser(userUUID string) {
@@ -305,9 +275,6 @@ func RevokeUser(userUUID string) {
 		}
 	}
 	grantMu.Unlock()
-	if CloseUserSessions != nil {
-		CloseUserSessions(userUUID)
-	}
 }
 
 func RevokeAll() {
@@ -315,12 +282,6 @@ func RevokeAll() {
 	grants = make(map[string]storedGrant)
 	execPermits = make(map[string]execPermit)
 	grantMu.Unlock()
-	if CloseAllSessions != nil {
-		CloseAllSessions()
-	}
-	if afterRevokeAll != nil {
-		afterRevokeAll()
-	}
 }
 
 func pruneGrantsLocked(now time.Time) {

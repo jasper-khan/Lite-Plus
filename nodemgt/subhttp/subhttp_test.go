@@ -133,7 +133,6 @@ func TestIsReservedPathBlocksSystemPrefixes(t *testing.T) {
 		"/themes",
 		"/.well-known",
 		"/oauth",
-		"/mcp",
 	} {
 		if !IsReservedPath(reserved) {
 			t.Fatalf("expected %q to be reserved", reserved)

@@ -83,12 +83,12 @@ func TestStripRetiredAdminSettingsRemovesAutoDiscoveryKey(t *testing.T) {
 		config.LowResourceModeKey:                true,
 		config.SiteFactoryDefaultsKey:            true,
 		metricstore.MetricDownsamplingEnabledKey: true,
-		config.AllowRemoteManagementKey:          true,
-		config.AllowMCPKey:                       true,
-		config.MCPDefaultDurationMinKey:          30,
-		config.MCPMaxDurationMinKey:              1440,
-		config.MCPMaxConcurrencyKey:              4,
-		config.XtermjsSettingsKey:                map[string]any{},
+		"allow_remote_management":      true,
+		"allow_mcp":                    true,
+		"mcp_default_duration_minutes": 30,
+		"mcp_max_duration_minutes":     1440,
+		"mcp_max_concurrency":          4,
+		"xtermjs_settings":             map[string]any{},
 	}
 	stripRetiredAdminSettings(settings)
 	if _, ok := settings[config.AutoDiscoveryKeyKey]; ok {
@@ -102,12 +102,12 @@ func TestStripRetiredAdminSettingsRemovesAutoDiscoveryKey(t *testing.T) {
 		config.LowResourceModeKey,
 		config.SiteFactoryDefaultsKey,
 		metricstore.MetricDownsamplingEnabledKey,
-		config.AllowRemoteManagementKey,
-		config.AllowMCPKey,
-		config.MCPDefaultDurationMinKey,
-		config.MCPMaxDurationMinKey,
-		config.MCPMaxConcurrencyKey,
-		config.XtermjsSettingsKey,
+		"allow_remote_management",
+		"allow_mcp",
+		"mcp_default_duration_minutes",
+		"mcp_max_duration_minutes",
+		"mcp_max_concurrency",
+		"xtermjs_settings",
 	} {
 		if _, ok := settings[key]; ok {
 			t.Fatalf("%s should be stripped", key)

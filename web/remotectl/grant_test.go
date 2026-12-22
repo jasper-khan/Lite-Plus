@@ -18,76 +18,52 @@ func consumeGrant(plain, userUUID, loginSession, scope, pageID string) error {
 
 func TestConsumeGrantRejectsEmpty(t *testing.T) {
 	ResetForTest()
-	if err := consumeGrant("", "user-a", "login-a", ScopeRemote, "page-a"); !errors.Is(err, ErrGrantRequired) {
+	if err := consumeGrant("", "user-a", "login-a", ScopeExec, "page-a"); !errors.Is(err, ErrGrantRequired) {
 		t.Fatalf("empty grant error = %v", err)
 	}
 }
 
 func TestIssueAndLookupGrant(t *testing.T) {
 	ResetForTest()
-	plain, expires, err := IssueGrant("user-a", "login-a", ScopeRemote, "page-a")
+	plain, expires, err := IssueGrant("user-a", "login-a", ScopeExec, "page-a")
 	if err != nil || plain == "" || !expires.After(time.Now()) {
 		t.Fatalf("IssueGrant() = %q %v %v", plain, expires, err)
 	}
-	if err := consumeGrant(plain, "user-b", "login-a", ScopeRemote, "page-a"); !errors.Is(err, ErrGrantPrincipal) {
+	if err := consumeGrant(plain, "user-b", "login-a", ScopeExec, "page-a"); !errors.Is(err, ErrGrantPrincipal) {
 		t.Fatalf("cross-user grant error = %v", err)
 	}
-	if err := consumeGrant(plain, "user-a", "login-b", ScopeRemote, "page-a"); !errors.Is(err, ErrGrantPrincipal) {
+	if err := consumeGrant(plain, "user-a", "login-b", ScopeExec, "page-a"); !errors.Is(err, ErrGrantPrincipal) {
 		t.Fatalf("cross-login grant error = %v", err)
 	}
-	if err := consumeGrant(plain, "user-a", "login-a", ScopeExec, "page-a"); !errors.Is(err, ErrGrantScope) {
+	if err := consumeGrant(plain, "user-a", "login-a", "other", "page-a"); !errors.Is(err, ErrGrantScope) {
 		t.Fatalf("cross-scope grant error = %v", err)
 	}
-	if err := consumeGrant(plain, "user-a", "login-a", ScopeRemote, "page-b"); !errors.Is(err, ErrGrantWorkspace) {
+	if err := consumeGrant(plain, "user-a", "login-a", ScopeExec, "page-b"); !errors.Is(err, ErrGrantWorkspace) {
 		t.Fatalf("cross-page grant error = %v", err)
 	}
-	if err := consumeGrant(plain, "user-a", "login-a", ScopeRemote, "page-a"); err != nil {
+	if err := consumeGrant(plain, "user-a", "login-a", ScopeExec, "page-a"); err != nil {
 		t.Fatalf("valid grant rejected: %v", err)
 	}
-	if err := consumeGrant(plain, "user-a", "login-a", ScopeRemote, "page-a"); !errors.Is(err, ErrGrantInvalid) {
+	if err := consumeGrant(plain, "user-a", "login-a", ScopeExec, "page-a"); !errors.Is(err, ErrGrantInvalid) {
 		t.Fatalf("consumed grant error = %v", err)
 	}
 }
 
-func TestIssueRemoteGrantRequiresPage(t *testing.T) {
+func TestIssueGrantRequiresPage(t *testing.T) {
 	ResetForTest()
-	if _, _, err := IssueGrant("user-a", "login-a", ScopeRemote, ""); !errors.Is(err, ErrGrantWorkspace) {
+	if _, _, err := IssueGrant("user-a", "login-a", ScopeExec, ""); !errors.Is(err, ErrGrantWorkspace) {
 		t.Fatalf("empty page error = %v", err)
-	}
-}
-
-func TestConsumeAndRotateGrantKeepsPageAndExpiry(t *testing.T) {
-	ResetForTest()
-	plain, expires, err := IssueGrant("user-a", "login-a", ScopeRemote, "page-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	next, nextExpires, err := ConsumeAndRotateGrant(plain, "user-a", "login-a", ScopeRemote, "page-a")
-	if err != nil || next == "" || next == plain {
-		t.Fatalf("rotate = %q %v %v", next, nextExpires, err)
-	}
-	if !nextExpires.Equal(expires) {
-		t.Fatalf("rotated expiry = %v, want %v", nextExpires, expires)
-	}
-	if err := consumeGrant(plain, "user-a", "login-a", ScopeRemote, "page-a"); !errors.Is(err, ErrGrantInvalid) {
-		t.Fatalf("old grant after rotate error = %v", err)
-	}
-	if _, _, err := ConsumeAndRotateGrant(next, "user-a", "login-a", ScopeRemote, "page-b"); !errors.Is(err, ErrGrantWorkspace) {
-		t.Fatalf("rotated grant on other page error = %v", err)
-	}
-	if err := consumeGrant(next, "user-a", "login-a", ScopeRemote, "page-a"); err != nil {
-		t.Fatalf("rotated grant rejected: %v", err)
 	}
 }
 
 func TestRevokeGrantAndLogin(t *testing.T) {
 	ResetForTest()
-	plain, _, err := IssueGrant("user-a", "login-a", ScopeRemote, "page-a")
+	plain, _, err := IssueGrant("user-a", "login-a", ScopeExec, "page-a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	RevokeGrant(plain)
-	if err := consumeGrant(plain, "user-a", "login-a", ScopeRemote, "page-a"); !errors.Is(err, ErrGrantInvalid) {
+	if err := consumeGrant(plain, "user-a", "login-a", ScopeExec, "page-a"); !errors.Is(err, ErrGrantInvalid) {
 		t.Fatalf("revoked grant error = %v", err)
 	}
 	plain, _, err = IssueGrant("user-a", "login-a", ScopeExec, "page-a")
@@ -102,7 +78,7 @@ func TestRevokeGrantAndLogin(t *testing.T) {
 
 func TestGrantExpiry(t *testing.T) {
 	ResetForTest()
-	plain, _, err := IssueGrant("user-a", "login-a", ScopeRemote, "page-a")
+	plain, _, err := IssueGrant("user-a", "login-a", ScopeExec, "page-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +88,7 @@ func TestGrantExpiry(t *testing.T) {
 		grants[key] = stored
 	}
 	grantMu.Unlock()
-	if err := consumeGrant(plain, "user-a", "login-a", ScopeRemote, "page-a"); !errors.Is(err, ErrGrantExpired) && !errors.Is(err, ErrGrantInvalid) {
+	if err := consumeGrant(plain, "user-a", "login-a", ScopeExec, "page-a"); !errors.Is(err, ErrGrantExpired) && !errors.Is(err, ErrGrantInvalid) {
 		t.Fatalf("expired grant error = %v", err)
 	}
 }
@@ -285,16 +261,9 @@ func TestOldGrantAfterEpochBumpCannotBeConsumedOrRotated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	remotePlain, _, err := IssueGrant(user, session, ScopeRemote, page)
-	if err != nil {
-		t.Fatal(err)
-	}
 	accounts.AdvanceUserSecurityEpochForTest(user)
 	if _, _, err := TakeExecGrant(plain, user, session, page); !errors.Is(err, ErrGrantInvalid) {
 		t.Fatalf("old exec grant consumed after epoch bump: %v", err)
-	}
-	if err := consumeGrant(remotePlain, user, session, ScopeRemote, page); !errors.Is(err, ErrGrantInvalid) {
-		t.Fatalf("old remote grant consumed after epoch bump: %v", err)
 	}
 	current := accounts.UserSecurityEpoch(user)
 	if current == epoch {

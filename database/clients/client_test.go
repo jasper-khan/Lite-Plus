@@ -225,8 +225,6 @@ func TestDeleteClientCleansAllRelatedRowsAndSharedAssignments(t *testing.T) {
 				&models.LoadNotification{},
 				&models.LoadNotificationState{},
 				&models.MetricCleanupJob{},
-				&models.Task{},
-				&models.TaskResult{},
 				&models.BillingPriceVersion{},
 				&models.ClientFirewallIntent{},
 			))
@@ -271,16 +269,6 @@ func TestDeleteClientCleansAllRelatedRowsAndSharedAssignments(t *testing.T) {
 				{NotificationID: loadRules[0].Id, Client: "client-b", AlertActive: true},
 				{NotificationID: loadRules[1].Id, Client: "client-a", AlertActive: true},
 			}).Error)
-			commandTasks := []models.Task{
-				{TaskId: "shared", Clients: models.StringArray{"client-a", "client-b"}, Command: "uptime"},
-				{TaskId: "only-a", Clients: models.StringArray{"client-a"}, Command: "uptime"},
-			}
-			require.NoError(t, db.Create(&commandTasks).Error)
-			require.NoError(t, db.Create([]models.TaskResult{
-				{TaskId: "shared", Client: "client-a"},
-				{TaskId: "shared", Client: "client-b"},
-				{TaskId: "only-a", Client: "client-a"},
-			}).Error)
 			for _, table := range []string{"records", "records_long_term", "gpu_records", "ping_records"} {
 				require.NoError(t, db.Exec("INSERT INTO "+table+" (client, task_id) VALUES (?, ?), (?, ?)",
 					"client-a", pingTask.Id, "client-b", pingTask.Id).Error)
@@ -298,7 +286,6 @@ func TestDeleteClientCleansAllRelatedRowsAndSharedAssignments(t *testing.T) {
 			assertRowCount(t, db, &models.TrafficReportNotification{}, "client = ?", 0, "client-a")
 			assertRowCount(t, db, &models.TrafficDailyLedger{}, "client = ?", 0, "client-a")
 			assertRowCount(t, db, &models.LoadNotificationState{}, "client = ?", 0, "client-a")
-			assertRowCount(t, db, &models.TaskResult{}, "client = ?", 0, "client-a")
 			for _, table := range []string{"records", "records_long_term", "gpu_records", "ping_records"} {
 				var count int64
 				require.NoError(t, db.Table(table).Where("client = ?", "client-a").Count(&count).Error)
@@ -313,12 +300,6 @@ func TestDeleteClientCleansAllRelatedRowsAndSharedAssignments(t *testing.T) {
 			require.Len(t, remainingLoadRules, 1)
 			assert.Equal(t, models.StringArray{"client-b"}, remainingLoadRules[0].Clients)
 			assertRowCount(t, db, &models.LoadNotificationState{}, "notification_id = ? AND client = ?", 1, loadRules[0].Id, "client-b")
-			var remainingTasks []models.Task
-			require.NoError(t, db.Order("task_id ASC").Find(&remainingTasks).Error)
-			require.Len(t, remainingTasks, 1)
-			assert.Equal(t, "shared", remainingTasks[0].TaskId)
-			assert.Equal(t, models.StringArray{"client-b"}, remainingTasks[0].Clients)
-			assertRowCount(t, db, &models.TaskResult{}, "client = ?", 1, "client-b")
 			assertRowCount(t, db, &models.MetricCleanupJob{}, "kind = ? AND entity_id = ?", 1, models.MetricCleanupEntity, "client-a")
 			assertRowCount(t, db, &models.BillingPriceVersion{}, "client = ? AND effective_to IS NULL", 0, "client-a")
 			var closed models.BillingPriceVersion
@@ -345,7 +326,6 @@ func TestDeleteClientRemovesNodemgtRecords(t *testing.T) {
 		&models.MetricCleanupJob{},
 		&models.PingTask{},
 		&models.LoadNotification{},
-		&models.Task{},
 		&nodemgtmodels.Inbound{},
 		&nodemgtmodels.Outbound{},
 		&nodemgtmodels.Route{},
@@ -377,7 +357,7 @@ func TestDeleteClientRollsBackRelatedRowsWhenClientDeleteFails(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(
 		&models.Client{}, &models.PingTask{}, &models.PingLossNotification{},
 		&models.OfflineNotification{}, &models.TrafficReportNotification{},
-		&models.LoadNotification{}, &models.Task{}, &models.TaskResult{}, &models.MetricCleanupJob{},
+		&models.LoadNotification{}, &models.MetricCleanupJob{},
 	))
 	require.NoError(t, db.Create(&models.Client{UUID: "client-a", Token: "token-a"}).Error)
 	require.NoError(t, db.Create(&models.OfflineNotification{Client: "client-a", Enable: true}).Error)
@@ -406,6 +386,23 @@ func TestNormalizeTrafficResetDay(t *testing.T) {
 	day, err := normalizeTrafficResetDay(nil)
 	require.NoError(t, err)
 	assert.Nil(t, day)
+}
+
+func TestSaveClientInfoIgnoresRetiredRemoteFields(t *testing.T) {
+	db := newClientTestDB(t, "save-info-ignores-retired")
+	require.NoError(t, db.Create(&models.Client{UUID: "node-1", Token: "tok-1"}).Error)
+	err := saveClientInfoWithAutoOrder(db, map[string]interface{}{
+		"uuid":                     "node-1",
+		"os":                       "linux",
+		"remote_control_enabled":   true,
+		"remote_control_protected": true,
+		"mcp_full":                 true,
+		"mcp_full_version":         2,
+	}, false)
+	require.NoError(t, err)
+	var got models.Client
+	require.NoError(t, db.First(&got, "uuid = ?", "node-1").Error)
+	assert.Equal(t, "linux", got.OS)
 }
 
 func TestSaveClientPersistsTrafficResetDay(t *testing.T) {

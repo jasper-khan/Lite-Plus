@@ -38,10 +38,7 @@ var backupPersistentPaths = []string{
 }
 
 var configOnlyEmptyTables = []string{
-	"clipboards",
 	"sessions",
-	"task_results",
-	"tasks",
 	"logs",
 	"traffic_daily_ledgers",
 	"traffic_calibration_adjustments",

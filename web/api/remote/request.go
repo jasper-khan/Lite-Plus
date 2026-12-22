@@ -37,12 +37,12 @@ func Authorize(c *gin.Context) {
 		return
 	}
 	if principal.Type != rpc.PrincipalUser {
-		api.RespondError(c, http.StatusForbidden, "Remote control requires an administrator session")
+		api.RespondError(c, http.StatusForbidden, "Administrator session is required")
 		return
 	}
 	loginSession, _ := c.Cookie("session_token")
 	if loginSession == "" {
-		api.RespondError(c, http.StatusForbidden, "Remote control requires an administrator session")
+		api.RespondError(c, http.StatusForbidden, "Administrator session is required")
 		return
 	}
 	var request struct {
@@ -99,7 +99,7 @@ func RevokeGrant(c *gin.Context) {
 	}
 	principal := api.GetPrincipal(c)
 	if principal == nil || principal.Type != rpc.PrincipalUser {
-		api.RespondError(c, http.StatusForbidden, "Remote control requires an administrator session")
+		api.RespondError(c, http.StatusForbidden, "Administrator session is required")
 		return
 	}
 	var request revokeGrantRequest

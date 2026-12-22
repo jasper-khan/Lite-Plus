@@ -45,7 +45,6 @@ func sampleThemeClient(hidden bool, token string) models.Client {
 		Tags:                   "tag",
 		Bandwidth:              "1G",
 		Hidden:                 hidden,
-		RemoteControlProtected: true,
 		TrafficLimit:           100,
 		TrafficLimitType:       "sum",
 		TrafficResetDay:        &day,
@@ -280,12 +279,12 @@ func TestApplyThemeRemainingValuesOmitsMissingAndEmpty(t *testing.T) {
 	}
 }
 
-func TestRPCClientsWithoutMCPOmitCapabilityFields(t *testing.T) {
+func TestPublicRPCClientsOmitFirewallCapabilities(t *testing.T) {
 	node := sampleThemeClient(false, "secret-token")
-	node.MCPFull = true
-	node.MCPFullVersion = 1
-	keys := jsonObjectKeys(t, rpcClientsWithoutMCP([]models.Client{node})[0])
-	for _, forbidden := range []string{"mcp_full", "mcp_full_version", "firewall", "firewall_version"} {
+	node.Firewall = true
+	node.FirewallVersion = 1
+	keys := jsonObjectKeys(t, publicRPCClients([]models.Client{node})[0])
+	for _, forbidden := range []string{"firewall", "firewall_version"} {
 		if keys[forbidden] {
 			t.Fatalf("RPC client leaked %q", forbidden)
 		}

@@ -32,11 +32,6 @@ type Settings struct {
 	VisitorAuditEnabled    bool   `json:"visitor_audit_enabled" default:"false"`                    // 是否允许公开访客事件写入审计日志，默认 false
 	EulaAccepted           bool   `json:"eula_accepted" default:"false"`
 	BaseScriptsURLKey      string `json:"base_scripts_url" default:""`
-	AllowRemoteManagement  bool   `json:"allow_remote_management" default:"false"`
-	AllowMCP               bool   `json:"allow_mcp" default:"false"`
-	MCPDefaultDurationMin  int    `json:"mcp_default_duration_minutes" default:"30"`
-	MCPMaxDurationMin      int    `json:"mcp_max_duration_minutes" default:"1440"`
-	MCPMaxConcurrency      int    `json:"mcp_max_concurrency" default:"4"`
 	SessionTTLSeconds      int    `json:"session_ttl_seconds" default:"86400"`
 	// GeoIP 配置
 	GeoIpEnabled  bool   `json:"geo_ip_enabled" default:"true"`
@@ -91,11 +86,6 @@ const (
 	SiteFactoryDefaultsKey   = "site_factory_defaults_v2"
 	EulaAcceptedKey          = "eula_accepted"
 	BaseScriptsURLKey        = "base_scripts_url"
-	AllowRemoteManagementKey = "allow_remote_management"
-	AllowMCPKey              = "allow_mcp"
-	MCPDefaultDurationMinKey = "mcp_default_duration_minutes"
-	MCPMaxDurationMinKey     = "mcp_max_duration_minutes"
-	MCPMaxConcurrencyKey     = "mcp_max_concurrency"
 	SessionTTLSecondsKey     = "session_ttl_seconds"
 	SessionTTLCappedKey      = "session_ttl_capped_v1"
 	GeoIpEnabledKey          = "geo_ip_enabled"
@@ -130,7 +120,6 @@ const (
 	TrafficReminderStepKey               = "traffic_reminder_step"
 	TrafficReportTimeKey                 = "traffic_report_time"
 	UpdatedAtKey                         = "updated_at"
-	XtermjsSettingsKey                   = "xtermjs_settings"
 	DashboardSettingsKey                 = "dashboard_settings"
 	ThemeMarketSourcesKey                = "theme_market_sources"
 )

@@ -240,7 +240,7 @@ func handleV2RPCWithPresence(uuid string, req v2.Request, allowWait, markPresenc
 		if err := bindV2Params(req.Params, &params); err != nil {
 			return v2.Error(req.ID, -32602, "invalid pull params", err.Error())
 		}
-		ingestMCPCapability(uuid, params)
+		ingestAgentCapabilities(uuid, params)
 		if markPresence {
 			refreshPostPresence(uuid)
 		}

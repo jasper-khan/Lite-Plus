@@ -28,7 +28,7 @@ import (
 
 func isTransientDataSubdir(rel string) bool {
 	top := strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]
-	return top == ".uploading" || top == ".mcp_transfers"
+	return top == ".uploading"
 }
 
 // zipDirectoryExcluding 将 srcDir 打包为 dstZip，exclude 是绝对路径集合需要排除。
@@ -1153,7 +1153,6 @@ func doInitialize() error {
 		&models.Client{},
 		&models.ClientDeploymentProfile{},
 		&models.Log{},
-		&models.Clipboard{},
 		&models.LoadNotification{},
 		&models.LoadNotificationState{},
 		&models.AlertSilence{},
@@ -1177,11 +1176,6 @@ func doInitialize() error {
 		&models.BillingPriceVersion{},
 		&models.BillingFXSnapshot{},
 		&models.BillingEntry{},
-		&models.MCPLease{},
-		&models.MCPToken{},
-		&models.MCPClient{},
-		&models.MCPAuthorizationRequest{},
-		&models.MCPOperation{},
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create tables: %w", err)
@@ -1199,13 +1193,6 @@ func doInitialize() error {
 		return fmt.Errorf("failed to migrate ping health incident delivery flags: %w", err)
 	}
 	config.InvalidateCache()
-	if err := instance.Exec(`
-		CREATE UNIQUE INDEX IF NOT EXISTS ux_mcp_operations_lease_idem
-		ON mcp_operations(lease_id, idempotency_key)
-		WHERE idempotency_key IS NOT NULL AND idempotency_key != ''
-	`).Error; err != nil {
-		return fmt.Errorf("failed to create mcp idempotency index: %w", err)
-	}
 	if err := billing.EnsureInitialPriceVersions(instance, time.Now().UTC()); err != nil {
 		return fmt.Errorf("failed to initialize billing price versions: %w", err)
 	}
@@ -1236,14 +1223,6 @@ func doInitialize() error {
 		logger.Errorf("dbcore", "Failed to create Session table, it may already exist: %v", err)
 	}
 	if err := instance.AutoMigrate(
-		&models.Task{},
-		&models.TaskResult{},
-	); err != nil {
-		logger.Errorf("dbcore", "Failed to create Task and TaskResult table, it may already exist: %v", err)
-	}
-	if err := instance.AutoMigrate(
-		&models.ScheduledExec{},
-		&models.ScheduledExecRun{},
 		&models.ClientFirewallIntent{},
 		&models.ClientProtectionConfig{},
 		&models.ProtectionGroup{},
@@ -1253,7 +1232,7 @@ func doInitialize() error {
 		&models.ProtectionRevoke{},
 		&models.ProtectionUpgradeOp{},
 	); err != nil {
-		return fmt.Errorf("failed to create scheduled exec tables: %w", err)
+		return fmt.Errorf("failed to create firewall and protection tables: %w", err)
 	}
 	if err := cleanupOrphanedClientData(instance); err != nil {
 		return fmt.Errorf("failed to clean orphaned client data: %w", err)
@@ -1370,12 +1349,6 @@ func cleanupOrphanedClientData(db *gorm.DB) error {
 		if err := cleanupOrphanedPingLossNotifications(tx); err != nil {
 			return err
 		}
-		if err := tx.Where(`
-			NOT EXISTS (SELECT 1 FROM clients WHERE clients.uuid = task_results.client)
-			OR NOT EXISTS (SELECT 1 FROM tasks WHERE tasks.task_id = task_results.task_id)
-		`).Delete(&models.TaskResult{}).Error; err != nil {
-			return fmt.Errorf("delete orphaned task results: %w", err)
-		}
 
 		var clients []models.Client
 		if err := tx.Select("uuid").Find(&clients).Error; err != nil {
@@ -1419,29 +1392,6 @@ func cleanupOrphanedClientData(db *gorm.DB) error {
 			}
 			if err := tx.Model(&models.LoadNotification{}).Where("id = ?", notification.Id).Update("clients", remaining).Error; err != nil {
 				return fmt.Errorf("clean load notification %d clients: %w", notification.Id, err)
-			}
-		}
-
-		var commandTasks []models.Task
-		if err := tx.Select("task_id", "clients").Find(&commandTasks).Error; err != nil {
-			return fmt.Errorf("list command tasks for orphan cleanup: %w", err)
-		}
-		for _, task := range commandTasks {
-			remaining, changed := keepKnownClients(task.Clients, validClients)
-			if len(remaining) == 0 {
-				if err := tx.Where("task_id = ?", task.TaskId).Delete(&models.TaskResult{}).Error; err != nil {
-					return fmt.Errorf("delete empty command task %s results: %w", task.TaskId, err)
-				}
-				if err := tx.Where("task_id = ?", task.TaskId).Delete(&models.Task{}).Error; err != nil {
-					return fmt.Errorf("delete empty command task %s: %w", task.TaskId, err)
-				}
-				continue
-			}
-			if !changed {
-				continue
-			}
-			if err := tx.Model(&models.Task{}).Where("task_id = ?", task.TaskId).Update("clients", remaining).Error; err != nil {
-				return fmt.Errorf("clean command task %s clients: %w", task.TaskId, err)
 			}
 		}
 

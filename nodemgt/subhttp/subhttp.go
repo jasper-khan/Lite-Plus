@@ -33,7 +33,6 @@ var reservedPathPrefixes = []string{
 	"/themes",
 	"/.well-known",
 	"/oauth",
-	"/mcp",
 }
 
 type cachedConfigEntry struct {

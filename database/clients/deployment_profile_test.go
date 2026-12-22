@@ -19,7 +19,6 @@ var errInjectedResetClock = errors.New("injected reset clock failure")
 func TestDeploymentProfileRuntimeConfigExcludesInstallationOnlyFields(t *testing.T) {
 	profile := DeploymentProfile{
 		Platform:                "linux",
-		EnableRemoteControl:     true,
 		DisableAutoUpdate:       true,
 		IgnoreUnsafeCert:        true,
 		GetIPAddrFromNIC:        true,
@@ -60,22 +59,13 @@ func TestDeploymentProfileRuntimeConfigExcludesInstallationOnlyFields(t *testing
 	}
 }
 
-func TestDeploymentProfileMigratesDisableWebSSH(t *testing.T) {
+func TestDeploymentProfileIgnoresLegacyRemoteControlKeys(t *testing.T) {
 	var profile DeploymentProfile
-	if err := json.Unmarshal([]byte(`{"platform":"linux","disable_web_ssh":true}`), &profile); err != nil {
-		t.Fatalf("migrate closed remote control: %v", err)
+	if err := json.Unmarshal([]byte(`{"platform":"linux","enable_remote_control":true,"disable_web_ssh":false}`), &profile); err != nil {
+		t.Fatalf("legacy remote control keys should be ignored: %v", err)
 	}
-	if profile.EnableRemoteControl {
-		t.Fatal("disable_web_ssh true must become enable_remote_control false")
-	}
-	if err := json.Unmarshal([]byte(`{"platform":"linux","disable_web_ssh":false}`), &profile); err != nil {
-		t.Fatalf("migrate open remote control: %v", err)
-	}
-	if !profile.EnableRemoteControl {
-		t.Fatal("disable_web_ssh false must become enable_remote_control true")
-	}
-	if err := json.Unmarshal([]byte(`{"platform":"linux","enable_remote_control":true,"disable_web_ssh":false}`), &profile); err == nil {
-		t.Fatal("expected a config conflict when both keys are present")
+	if profile.Platform != "linux" {
+		t.Fatalf("Platform = %q, want linux", profile.Platform)
 	}
 }
 
@@ -317,7 +307,7 @@ func TestDeploymentConfigDeliveryTracksOnlyRuntimeChangesAndRejectsStaleResults(
 		t.Fatalf("complete revision 1 = %v, %v", completed, err)
 	}
 
-	profile.EnableRemoteControl = true
+	profile.DisableAutoUpdate = true
 	_, state, runtimeChanged, err = saveDeploymentProfileForDispatch(db, "node-delivery", profile)
 	if err != nil {
 		t.Fatalf("save installation-only change: %v", err)

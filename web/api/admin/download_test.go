@@ -24,7 +24,6 @@ func createConfigSnapshotFixture(t *testing.T) string {
 		`CREATE TABLE clients (uuid TEXT PRIMARY KEY, name TEXT)`,
 		`CREATE TABLE ping_tasks (id INTEGER PRIMARY KEY, name TEXT)`,
 		`CREATE TABLE return_route_tasks (id INTEGER PRIMARY KEY, name TEXT)`,
-		`CREATE TABLE clipboards (id INTEGER PRIMARY KEY, text TEXT)`,
 		`CREATE TABLE ping_loss_notifications (id INTEGER PRIMARY KEY, last_notified TEXT, alert_active INTEGER)`,
 		`CREATE TABLE records (client TEXT, value REAL)`,
 		`CREATE TABLE metric_points (metric_name TEXT, value REAL)`,
@@ -37,7 +36,6 @@ func createConfigSnapshotFixture(t *testing.T) string {
 		`INSERT INTO sessions VALUES ('session-a', 'user-a')`,
 		`INSERT INTO ping_tasks VALUES (1, 'Probe A')`,
 		`INSERT INTO return_route_tasks VALUES (1, 'Route A')`,
-		`INSERT INTO clipboards VALUES (1, 'secret clipboard content')`,
 		`INSERT INTO ping_loss_notifications VALUES (1, '2026-08-01T00:00:00Z', 1)`,
 		`INSERT INTO records VALUES ('node-a', 1)`,
 		`INSERT INTO metric_points VALUES ('cpu', 2)`,
@@ -70,7 +68,7 @@ func TestSanitizeConfigSnapshotKeepsServersAndTasksWithoutHistory(t *testing.T) 
 	defer db.Close()
 	for table, want := range map[string]int{
 		"users": 1, "clients": 1, "ping_tasks": 1, "return_route_tasks": 1,
-		"sessions": 0, "clipboards": 0, "logs": 0, "return_route_events": 0,
+		"sessions": 0, "logs": 0, "return_route_events": 0,
 		"traffic_calibration_adjustments": 0,
 		"traffic_cycle_first_days":        0,
 	} {

@@ -23,7 +23,6 @@ func getClientIPType(ip net.IP) int {
 func saveClientBasicInfo(info map[string]interface{}, uuid string, fallbackIP string) error {
 	monthRotate, reportsMonthRotate := info["month_rotate"]
 	delete(info, "month_rotate")
-	delete(info, "remote_control_protected")
 	info["uuid"] = uuid
 	applyFallbackClientIP(info, fallbackIP)
 	appendClientRegionFromGeoIP(info)

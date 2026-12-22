@@ -19,8 +19,8 @@ var (
 	ErrPasswordInvalid  = errors.New("administrator password is incorrect")
 	ErrOTPRequired      = errors.New("2FA code is required")
 	ErrOTPInvalid       = errors.New("Invalid 2FA code")
-	ErrSSOReauth        = errors.New("SSO accounts cannot use remote management until they re-authenticate")
-	ErrRateLimited      = errors.New("too many failed remote authorization attempts")
+	ErrSSOReauth        = errors.New("SSO accounts must re-authenticate before performing this action")
+	ErrRateLimited      = errors.New("too many failed authorization attempts")
 	ErrPasskeyInvalid   = errors.New("passkey confirmation failed")
 )
 

@@ -11,19 +11,10 @@ const (
 	MethodAgentBasicInfo        = "agent.basicInfo"
 	MethodAgentPingResult       = "agent.pingResult"
 	MethodAgentRouteResult      = "agent.routeResult"
-	MethodAgentTaskResult       = "agent.taskResult"
-	MethodAgentExec             = "agent.exec"
-	MethodAgentMCPExec          = "agent.mcp.exec"
-	MethodAgentMCPCancel        = "agent.mcp.cancel"
-	MethodAgentMCPRenew         = "agent.mcp.renew"
-	MethodAgentMCPRevoke        = "agent.mcp.revoke"
-	MethodAgentMCPFile          = "agent.mcp.file"
-	MethodAgentMCPTransfer      = "agent.mcp.transfer"
 	MethodAgentPing             = "agent.ping"
 	MethodAgentRoute            = "agent.route"
 	MethodAgentMessage          = "agent.message"
 	MethodAgentEvent            = "agent.event"
-	MethodAgentRemote           = "agent.remote.request"
 	MethodAgentConfig           = "agent.config"
 	MethodAgentConfigResult     = "agent.configResult"
 	MethodAgentPull             = "agent.pull"
@@ -38,11 +29,8 @@ const (
 	MethodAgentFirewallInstall  = "agent.firewall.install"
 	MethodAgentFirewallResult   = "agent.firewall.result"
 
-	CapabilityMCPFull      = "mcp_full"
-	MCPFullVersion         = 1
-	MCPFileTransferVersion = 2
-	CapabilityFirewall     = "firewall"
-	FirewallVersion        = 1
+	CapabilityFirewall = "firewall"
+	FirewallVersion    = 1
 )
 
 type Request struct {
@@ -110,25 +98,6 @@ type ReportParams struct {
 	AckEventIDs []string `json:"ack_event_ids,omitempty"`
 }
 
-const (
-	TaskResultStatusFinished         = "finished"
-	TaskResultStatusInterrupted      = "interrupted"
-	InterruptedTaskResultText        = "execution status unknown"
-	DeliveryTimeoutTaskResult        = "delivery timeout"
-	RemoteManagementClosedTaskResult = "远程管理已关闭，任务未投递/已取消"
-	// ScheduledExecStoppedTaskResult is stored when a schedule is disabled, deleted,
-	// or stopped by a credential change before the agent receives the command.
-	ScheduledExecStoppedTaskResult = "定时任务已停用，命令未投递/已取消"
-)
-
-type TaskResultParams struct {
-	TaskID     string    `json:"task_id"`
-	Result     string    `json:"result"`
-	ExitCode   int       `json:"exit_code"`
-	FinishedAt time.Time `json:"finished_at"`
-	Status     string    `json:"status,omitempty"`
-}
-
 type BasicInfoParams struct {
 	Info         map[string]interface{} `json:"info"`
 	ConfigState  *ConfigParams          `json:"config_state,omitempty"`
@@ -178,66 +147,6 @@ type PullParams struct {
 	LastEventID        string         `json:"last_event_id,omitempty"`
 }
 
-type ExecParams struct {
-	TaskID  string `json:"task_id"`
-	Command string `json:"command"`
-}
-
-type MCPExecParams struct {
-	TaskID                 string    `json:"task_id"`
-	LeaseID                string    `json:"lease_id"`
-	OperationID            string    `json:"operation_id"`
-	AgentUUID              string    `json:"agent_uuid"`
-	Mode                   string    `json:"mode,omitempty"`
-	Command                string    `json:"command"`
-	Cwd                    string    `json:"cwd,omitempty"`
-	ExpiresAt              time.Time `json:"expires_at"`
-	OperationDeadline      time.Time `json:"operation_deadline"`
-	ExecutionLeaseDeadline time.Time `json:"execution_lease_deadline"`
-	RequestDigest          string    `json:"request_digest,omitempty"`
-}
-
-type MCPCancelParams struct {
-	OperationID string `json:"operation_id"`
-	LeaseID     string `json:"lease_id"`
-}
-
-type MCPRenewParams struct {
-	LeaseID                string    `json:"lease_id"`
-	ExecutionLeaseDeadline time.Time `json:"execution_lease_deadline"`
-}
-
-type MCPRevokeParams struct {
-	LeaseID string `json:"lease_id"`
-}
-
-type MCPFileParams struct {
-	TaskID                 string          `json:"task_id"`
-	LeaseID                string          `json:"lease_id"`
-	OperationID            string          `json:"operation_id"`
-	Request                json.RawMessage `json:"request"`
-	ExpiresAt              time.Time       `json:"expires_at"`
-	OperationDeadline      time.Time       `json:"operation_deadline"`
-	ExecutionLeaseDeadline time.Time       `json:"execution_lease_deadline"`
-}
-
-type MCPTransferParams struct {
-	TaskID                 string    `json:"task_id"`
-	TransferID             string    `json:"transfer_id"`
-	LeaseID                string    `json:"lease_id"`
-	OperationID            string    `json:"operation_id"`
-	Direction              string    `json:"direction"`
-	Path                   string    `json:"path"`
-	Size                   int64     `json:"size,omitempty"`
-	Overwrite              bool      `json:"overwrite,omitempty"`
-	ExpectedSHA256         string    `json:"expected_sha256,omitempty"`
-	ChunkBytes             int64     `json:"chunk_bytes"`
-	AgentTicket            string    `json:"agent_ticket"`
-	ExpiresAt              time.Time `json:"expires_at"`
-	OperationDeadline      time.Time `json:"operation_deadline"`
-	ExecutionLeaseDeadline time.Time `json:"execution_lease_deadline"`
-}
-
 type PingParams struct {
 	TaskID uint   `json:"ping_task_id"`
 	Type   string `json:"ping_type"`
@@ -261,11 +170,6 @@ type MessageParams struct {
 type EventParams struct {
 	Type string `json:"type"`
 	Data any    `json:"data,omitempty"`
-}
-
-type RemoteRequestParams struct {
-	RequestID string `json:"request_id"`
-	Ticket    string `json:"ticket"`
 }
 
 type ConfigParams struct {

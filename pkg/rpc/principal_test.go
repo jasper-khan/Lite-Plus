@@ -2,10 +2,6 @@ package rpc
 
 import "testing"
 
-func newMCPDelegationPrincipal(leaseID string) *Principal {
-	return &Principal{Type: PrincipalMCPDelegation, LeaseID: leaseID}
-}
-
 func TestPrincipalConstructors(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -18,7 +14,6 @@ func TestPrincipalConstructors(t *testing.T) {
 		{"agent", NewAgentPrincipal("c-uuid"), PrincipalAgent, RoleClient, false},
 		{"user", NewUserPrincipal("u-uuid"), PrincipalUser, RoleAdmin, false},
 		{"apikey", NewAPIKeyPrincipal(), PrincipalAPIKey, RoleAdmin, true},
-		{"mcp", newMCPDelegationPrincipal("lease-1"), PrincipalMCPDelegation, RoleGuest, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,13 +64,6 @@ func TestHasRole(t *testing.T) {
 	if p.HasRole(RoleClient) {
 		t.Error("user principal should not have client role")
 	}
-	mcp := newMCPDelegationPrincipal("lease-1")
-	if mcp.HasRole(RoleAdmin) || mcp.HasRole(RoleClient) {
-		t.Error("MCP delegation must not receive admin or client roles")
-	}
-	if mcp.LeaseID != "lease-1" {
-		t.Errorf("MCP LeaseID = %q, want lease-1", mcp.LeaseID)
-	}
 	var nilP *Principal
 	if nilP.HasRole(RoleGuest) {
 		t.Error("nil principal should not have any role")
@@ -100,9 +88,6 @@ func TestCheckPrincipal(t *testing.T) {
 		// api key 主体:等同 admin 能力
 		{"apikey->admin", NewAPIKeyPrincipal(), "admin:addClient", true},
 		{"apikey->client", NewAPIKeyPrincipal(), "client:report", false},
-		{"mcp->admin", newMCPDelegationPrincipal("lease-1"), "admin:addClient", false},
-		{"mcp->client", newMCPDelegationPrincipal("lease-1"), "client:report", false},
-		{"mcp->common", newMCPDelegationPrincipal("lease-1"), "common:getNodes", true},
 		// 匿名主体:仅公共方法
 		{"anon->common", NewAnonymousPrincipal(), "common:getNodes", true},
 		{"anon->admin", NewAnonymousPrincipal(), "admin:addClient", false},

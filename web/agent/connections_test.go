@@ -85,7 +85,7 @@ func TestDeleteConnectedClientsClearsAllRuntimeState(t *testing.T) {
 
 	KeepAlivePresence("node-a", 42, time.Minute)
 	RecordReport(v2.Report{UUID: "node-a", UpdatedAt: time.Now().UTC()})
-	EnqueueV2Event("node-a", v2.MethodAgentExec, v2.ExecParams{TaskID: "task"})
+	EnqueueV2Event("node-a", v2.MethodAgentPing, v2.PingParams{TaskID: 1, Type: "icmp", Target: "1.1.1.1"})
 	DeleteConnectedClients("node-a")
 
 	if IsAgentOnline("node-a") || GetLatestReport()["node-a"] != nil || len(GetRecentReports("node-a")) != 0 {
