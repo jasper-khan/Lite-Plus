@@ -23,7 +23,7 @@ const (
 )
 
 // releaseBaseURL is the Plus GitHub release download root. Do not use Lite GitHub releases.
-var releaseBaseURL = "https://github.com/nuomiiiii/Lite-Plus/releases/download"
+var releaseBaseURL = "https://github.com/jasper-khan/Lite-Plus/releases/download"
 
 var (
 	versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -51,7 +51,7 @@ func ChannelConfigured() bool {
 		return false
 	}
 	lower := strings.ToLower(base)
-	if strings.Contains(lower, "github.com/nuomiiiii/lite/") {
+	if strings.Contains(lower, "github.com/nuomiiiii/lite/") || strings.Contains(lower, "github.com/nuomiiiii/lite-plus/") {
 		return false
 	}
 	return true

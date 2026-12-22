@@ -81,10 +81,6 @@ type Event struct {
 	Params    any       `json:"params,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
-	// HandedOff is set once a websocket send succeeds or an agent pull copies
-	// the event. It stays on the queued copy until ACK. Lack of an ACK does
-	// not mean the agent never received the command.
-	HandedOff bool `json:"-"`
 }
 
 type RPCError struct {

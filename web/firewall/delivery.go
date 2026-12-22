@@ -319,9 +319,7 @@ func defaultDenyRejected(result v2.FirewallResultParams) bool {
 }
 
 var (
-	ErrSiteRemoteOff       = errors.New("站点未启用远程管理")
 	ErrAgentTooOld         = errors.New("Agent 版本过旧，请升级")
-	ErrAgentRemoteOff      = errors.New("节点未启用远程控制")
 	ErrFirewallUnsupported = errors.New("当前 Agent 不支持防火墙，请升级")
 )
 

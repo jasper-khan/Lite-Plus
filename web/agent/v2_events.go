@@ -338,9 +338,6 @@ func takeV2EventsLocked(q *v2EventQueue, limit int) []v2.Event {
 	if limit <= 0 || limit > len(q.events) {
 		limit = len(q.events)
 	}
-	for i := 0; i < limit; i++ {
-		q.events[i].HandedOff = true
-	}
 	events := make([]v2.Event, limit)
 	copy(events, q.events[:limit])
 	return events

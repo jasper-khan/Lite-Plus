@@ -563,6 +563,14 @@ func TestFetchReleaseManifestRequiresPlusChannel(t *testing.T) {
 	if _, err := fetchReleaseManifest("2.2.5", http.DefaultClient); err == nil {
 		t.Fatal("fetchReleaseManifest() unexpectedly succeeded for Lite GitHub")
 	}
+
+	releaseBaseURL = "https://github.com/nuomiiiii/Lite-Plus/releases/download"
+	if ChannelConfigured() {
+		t.Fatal("upstream Lite-Plus GitHub releases must not count as a fork channel")
+	}
+	if _, err := fetchReleaseManifest("2.2.5", http.DefaultClient); err == nil {
+		t.Fatal("fetchReleaseManifest() unexpectedly succeeded for upstream Lite-Plus GitHub")
+	}
 }
 
 func TestFetchReleaseManifestReadsLiteFile(t *testing.T) {

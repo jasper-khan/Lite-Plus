@@ -32,7 +32,7 @@ BINARY_PATH="$INSTALL_DIR/Lite"
 ENV_FILE="$INSTALL_DIR/lite.env"
 DEFAULT_PORT="28777"
 LISTEN_PORT=""
-REPO="${LITE_PLUS_RELEASE_REPO:-nuomiiiii/Lite-Plus}"
+REPO="${LITE_PLUS_RELEASE_REPO:-jasper-khan/Lite-Plus}"
 CHANNEL="stable"
 TUI_TOOL=""
 SERVICE_MANAGER=""
@@ -163,7 +163,7 @@ show_banner() {
     clear 2>/dev/null || true
     echo "=============================================================="
     echo "            Lite-Plus Monitoring System Installer"
-    echo "       https://github.com/nuomiiiii/Lite-Plus"
+    echo "       https://github.com/jasper-khan/Lite-Plus"
     echo "=============================================================="
     echo
 }

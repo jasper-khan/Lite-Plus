@@ -40,11 +40,11 @@ class PlusFollowTests(unittest.TestCase):
         self.assertIn("database/dbcore/preserve_https.go", server)
         self.assertIn(".github/workflows/self-update-integration.yml", server)
 
-    def test_c_class_covers_i18n_and_mcp(self) -> None:
+    def test_c_class_covers_i18n_and_server_entry(self) -> None:
         web = (pathlib.Path(__file__).resolve().parent / "follow-c-web.txt").read_text(encoding="utf-8")
         server = (pathlib.Path(__file__).resolve().parent / "follow-c-server.txt").read_text(encoding="utf-8")
         self.assertIn("src/i18n/locales/zh_CN.json", web)
-        self.assertIn("web/mcp/oauth.go", server)
+        self.assertNotIn("web/mcp/", server)
         self.assertIn("cmd/app.go", server)
 
     def test_theme_git_ref(self) -> None:
