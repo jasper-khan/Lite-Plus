@@ -5,33 +5,23 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nuomiiiii/lite/database/accounts"
 	"github.com/nuomiiiii/lite/database/auditlog"
-	"github.com/nuomiiiii/lite/database/clients"
 	"github.com/nuomiiiii/lite/database/dbcore"
 	"github.com/nuomiiiii/lite/database/models"
-	"github.com/nuomiiiii/lite/database/tasks"
 
 	"github.com/nuomiiiii/lite/pkg/config"
 	"github.com/nuomiiiii/lite/pkg/rpc"
-	v2 "github.com/nuomiiiii/lite/protocol/v2"
-	"github.com/nuomiiiii/lite/utils"
 	"github.com/nuomiiiii/lite/utils/cloudflared"
 	"github.com/nuomiiiii/lite/utils/geoip"
-	logger "github.com/nuomiiiii/lite/utils/log"
 	"github.com/nuomiiiii/lite/utils/messageSender"
-	agent_runtime "github.com/nuomiiiii/lite/web/agent"
-	"github.com/nuomiiiii/lite/web/api/remote"
-	"github.com/nuomiiiii/lite/web/mcp"
-	"github.com/nuomiiiii/lite/web/remotectl"
 	"gorm.io/gorm"
 )
 
 // admin.system.go
-// 系统/运维类 RPC2 方法（admin 命名空间）：日志、Cloudflare Tunnel、远程执行、测试。
+// 系统/运维类 RPC2 方法（admin 命名空间）：日志、Cloudflare Tunnel、测试。
 
 const cloudflaredStopConfirmText = "STOP CLOUDFLARED"
 
@@ -52,23 +42,9 @@ func init() {
 	reg("startCloudflared", adminStartCloudflared, "Start cloudflared tunnel")
 	reg("stopCloudflared", adminStopCloudflared, "Stop cloudflared tunnel")
 	reg("removeCloudflaredToken", adminRemoveCloudflaredToken, "Remove cloudflared tunnel token")
-	reg("exec", adminExec, "Execute a command on clients")
 
 	reg("testSendMessage", adminTestSendMessage, "Send a test notification")
 	reg("testGeoip", adminTestGeoip, "Test GeoIP lookup")
-
-	agent_runtime.SetExpiredV2ExecHandler(func(uuid, taskID string) {
-		if err := persistIncomingTaskResult(taskID, uuid, v2.DeliveryTimeoutTaskResult, v2.TaskResultStatusInterrupted, -1, time.Now().UTC()); err != nil {
-			logger.Errorf("rpc", "failed to persist exec delivery timeout for task %s client %s: %v", taskID, uuid, err)
-		}
-		mcp.CompleteOperation(taskID, uuid, v2.TaskResultParams{
-			TaskID:     taskID,
-			Result:     v2.DeliveryTimeoutTaskResult,
-			ExitCode:   -1,
-			FinishedAt: time.Now().UTC(),
-			Status:     v2.TaskResultStatusInterrupted,
-		})
-	})
 }
 
 func adminGetLogs(_ context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
@@ -297,232 +273,6 @@ func adminRemoveCloudflaredToken(ctx context.Context, _ *rpc.JsonRpcRequest) (an
 	actor, ip := auditActor(ctx)
 	auditlog.Event(ip, actor, "warn", "audit.cloudflare_token_remove", nil)
 	return cloudflared.Status(), nil
-}
-
-func adminExec(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	meta := rpc.MetaFromContext(ctx)
-	if meta == nil || meta.Principal == nil || meta.Principal.Type != rpc.PrincipalUser || meta.SessionToken == "" {
-		return nil, rpc.MakeError(rpc.PermissionDenied, "Remote execution requires an administrator session", nil)
-	}
-	if meta.Principal.IsAPIKey || meta.Principal.Type == rpc.PrincipalAPIKey {
-		return nil, rpc.MakeError(rpc.PermissionDenied, remotectl.ErrAPIKeyForbidden.Error(), nil)
-	}
-	if !remote.RemoteManagementEnabled() {
-		return nil, rpc.MakeError(rpc.PermissionDenied, "站点未启用远程管理", nil)
-	}
-
-	var params struct {
-		Command string   `json:"command"`
-		Clients []string `json:"clients"`
-		Grant   string   `json:"grant"`
-		PageID  string   `json:"page_id"`
-	}
-	req.BindParams(&params)
-	command := params.Command
-	if strings.TrimSpace(command) == "" {
-		return nil, rpc.MakeError(rpc.InvalidParams, "Command cannot be empty", nil)
-	}
-	if len(command) > maxExecCommandBytes {
-		return nil, rpc.MakeError(rpc.InvalidParams, "Command is too long", nil)
-	}
-	if len(params.Clients) == 0 {
-		return nil, rpc.MakeError(rpc.InvalidParams, "clients is required", nil)
-	}
-	expires, epoch, err := remotectl.TakeExecGrant(params.Grant, meta.Principal.UserUUID, meta.SessionToken, params.PageID)
-	if err != nil {
-		if remotectl.IsRateLimited(err) {
-			return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
-		}
-		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
-	}
-
-	uuids := uniqueUUIDs(params.Clients)
-	known, err := clients.GetClientsByUUIDs(uuids)
-	if err != nil {
-		return nil, rpc.MakeError(rpc.InternalError, "Failed to load clients: "+err.Error(), nil)
-	}
-	classified := classifyRemoteExecTargets(uuids, known, func(uuid string) bool {
-		return agent_runtime.GetConnectedClient(uuid) != nil
-	}, agent_runtime.IsAgentOnline)
-	if len(classified.live) == 0 && len(classified.queued) == 0 {
-		return nil, rpc.MakeError(rpc.InvalidParams, "No clients connected", nil)
-	}
-	taskId := utils.GenerateRandomString(16)
-	taskClients := make([]string, 0, len(classified.live)+len(classified.queued)+len(classified.offline)+len(classified.unavailable))
-	taskClients = append(taskClients, classified.live...)
-	taskClients = append(taskClients, classified.queued...)
-	taskClients = append(taskClients, classified.offline...)
-	taskClients = append(taskClients, classified.unavailable...)
-	if err := tasks.CreateTask(taskId, taskClients, command); err != nil {
-		return nil, rpc.MakeError(rpc.InternalError, "Failed to create task: "+err.Error(), nil)
-	}
-
-	payload := v2.ExecParams{TaskID: taskId, Command: command}
-	var actuallySent, actuallyQueued, deliveryFailed []string
-	targets := make([]string, 0, len(classified.live)+len(classified.queued))
-	targets = append(targets, classified.live...)
-	targets = append(targets, classified.queued...)
-
-	type dispatchOutcome struct {
-		uuid     string
-		queued   bool
-		notified bool
-	}
-	outcomes := make([]dispatchOutcome, len(targets))
-	delivered := agent_runtime.GuardRemoteDelivery(remote.RemoteManagementEnabled, func() {
-		const maxDispatchWorkers = 64
-		workers := len(targets)
-		if workers > maxDispatchWorkers {
-			workers = maxDispatchWorkers
-		}
-		if workers <= 1 {
-			for i, uuid := range targets {
-				queued, notified := agent_runtime.DispatchV2ExecEvent(uuid, payload)
-				outcomes[i] = dispatchOutcome{uuid: uuid, queued: queued, notified: notified}
-			}
-			return
-		}
-		sem := make(chan struct{}, workers)
-		var wg sync.WaitGroup
-		for i, uuid := range targets {
-			i, uuid := i, uuid
-			wg.Add(1)
-			sem <- struct{}{}
-			go func() {
-				defer wg.Done()
-				defer func() { <-sem }()
-				queued, notified := agent_runtime.DispatchV2ExecEvent(uuid, payload)
-				outcomes[i] = dispatchOutcome{uuid: uuid, queued: queued, notified: notified}
-			}()
-		}
-		wg.Wait()
-	})
-	if delivered {
-		for _, out := range outcomes {
-			if !out.queued {
-				deliveryFailed = append(deliveryFailed, out.uuid)
-				continue
-			}
-			if out.notified {
-				actuallySent = append(actuallySent, out.uuid)
-				continue
-			}
-			actuallyQueued = append(actuallyQueued, out.uuid)
-		}
-	}
-	if !delivered {
-		if err := cancelExecTaskClients(taskId, taskClients); err != nil {
-			return nil, rpc.MakeError(rpc.InternalError, "远程管理已关闭，但未能写入已取消任务结果: "+err.Error(), nil)
-		}
-		return nil, rpc.MakeError(rpc.PermissionDenied, "站点未启用远程管理", nil)
-	}
-	finishedAt := time.Now().UTC()
-	result := map[string]any{
-		"task_id":         taskId,
-		"clients":         actuallySent,
-		"queued_clients":  actuallyQueued,
-		"offline_clients": classified.offline,
-		"failed_clients":  uniqueStrings(append(append([]string{}, classified.unavailable...), deliveryFailed...), actuallySent, actuallyQueued),
-	}
-	if err := persistExecTerminalResults(taskId, classified.offline, deliveryFailed, classified.unavailable, finishedAt); err != nil {
-		logger.Errorf("rpc", "failed to persist terminal exec results for task %s: %v", taskId, err)
-		result["persist_error"] = err.Error()
-	}
-	actor, ip := auditActor(ctx)
-	auditlog.Event(ip, actor, "warn", "audit.terminal_task", map[string]string{"id": taskId})
-	if nextGrant, nextExpires, rotateErr := remotectl.RotateExecGrant(meta.Principal.UserUUID, meta.SessionToken, params.PageID, expires, epoch); rotateErr == nil {
-		result["next_grant"] = nextGrant
-		result["expires_at"] = nextExpires.UTC()
-	}
-	return result, nil
-}
-
-var persistTaskResults = tasks.SaveTaskResults
-var persistIncomingTaskResult = tasks.SaveIncomingTaskResult
-
-func persistExecTerminalResults(taskId string, offline, deliveryFailed, unavailable []string, finishedAt time.Time) error {
-	var first error
-	save := func(ids []string, result string) {
-		if err := persistTaskResults(taskId, ids, result, -1, finishedAt); err != nil && first == nil {
-			first = err
-		}
-	}
-	save(offline, "Client offline!")
-	save(deliveryFailed, "delivery failed")
-	save(unavailable, "remote control unavailable")
-	return first
-}
-
-const maxExecCommandBytes = 64 << 10
-
-type remoteExecTargets struct {
-	live        []string
-	queued      []string
-	offline     []string
-	unavailable []string
-}
-
-func uniqueUUIDs(values []string) []string {
-	seen := make(map[string]struct{}, len(values))
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		if value == "" {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
-	}
-	return out
-}
-
-func classifyRemoteExecTargets(uuids []string, known map[string]models.Client, connected, online func(string) bool) remoteExecTargets {
-	var classified remoteExecTargets
-	for _, uuid := range uuids {
-		client, ok := known[uuid]
-		if !ok {
-			classified.unavailable = append(classified.unavailable, uuid)
-			continue
-		}
-		if err := remote.AgentRemoteAllowed(client); err != nil {
-			classified.unavailable = append(classified.unavailable, uuid)
-			continue
-		}
-		if connected(uuid) {
-			classified.live = append(classified.live, uuid)
-			continue
-		}
-		if online(uuid) {
-			classified.queued = append(classified.queued, uuid)
-			continue
-		}
-		classified.offline = append(classified.offline, uuid)
-	}
-	return classified
-}
-
-func uniqueStrings(values []string, exclude ...[]string) []string {
-	skip := make(map[string]struct{})
-	for _, group := range exclude {
-		for _, value := range group {
-			skip[value] = struct{}{}
-		}
-	}
-	seen := make(map[string]struct{})
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		if _, ok := skip[value]; ok {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
-	}
-	return out
 }
 
 func adminTestSendMessage(_ context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {

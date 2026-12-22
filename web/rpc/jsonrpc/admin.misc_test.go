@@ -83,6 +83,12 @@ func TestStripRetiredAdminSettingsRemovesAutoDiscoveryKey(t *testing.T) {
 		config.LowResourceModeKey:                true,
 		config.SiteFactoryDefaultsKey:            true,
 		metricstore.MetricDownsamplingEnabledKey: true,
+		config.AllowRemoteManagementKey:          true,
+		config.AllowMCPKey:                       true,
+		config.MCPDefaultDurationMinKey:          30,
+		config.MCPMaxDurationMinKey:              1440,
+		config.MCPMaxConcurrencyKey:              4,
+		config.XtermjsSettingsKey:                map[string]any{},
 	}
 	stripRetiredAdminSettings(settings)
 	if _, ok := settings[config.AutoDiscoveryKeyKey]; ok {
@@ -96,6 +102,12 @@ func TestStripRetiredAdminSettingsRemovesAutoDiscoveryKey(t *testing.T) {
 		config.LowResourceModeKey,
 		config.SiteFactoryDefaultsKey,
 		metricstore.MetricDownsamplingEnabledKey,
+		config.AllowRemoteManagementKey,
+		config.AllowMCPKey,
+		config.MCPDefaultDurationMinKey,
+		config.MCPMaxDurationMinKey,
+		config.MCPMaxConcurrencyKey,
+		config.XtermjsSettingsKey,
 	} {
 		if _, ok := settings[key]; ok {
 			t.Fatalf("%s should be stripped", key)
@@ -185,8 +197,6 @@ func TestSettingsRequireHumanSessionIncludesLoginKeys(t *testing.T) {
 		config.CorsAllowedOriginsKey,
 		config.WsOriginCheckEnabledKey,
 		config.WsAllowedOriginsKey,
-		config.AllowRemoteManagementKey,
-		config.AllowMCPKey,
 		"metric_db_type",
 		metricstore.MetricDBDriverKey,
 		metricstore.MetricDBDSNKey,

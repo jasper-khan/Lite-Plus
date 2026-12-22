@@ -13,7 +13,6 @@ import (
 	v2 "github.com/nuomiiiii/lite/protocol/v2"
 	"github.com/nuomiiiii/lite/utils"
 	agent_runtime "github.com/nuomiiiii/lite/web/agent"
-	"github.com/nuomiiiii/lite/web/api/remote"
 )
 
 var errQueueFull = errors.New("远程事件队列已满，请稍后重试")
@@ -114,12 +113,7 @@ func DispatchSnapshot(uuid string) (v2.FirewallResultParams, bool, error) {
 	startWait(requestID)
 	defer stopWait(requestID)
 	params := v2.FirewallSnapshotParams{RequestID: requestID}
-	ok := false
-	agent_runtime.GuardRemoteDelivery(func() bool {
-		return remote.RemoteManagementEnabled()
-	}, func() {
-		ok = agent_runtime.DispatchV2Event(uuid, v2.MethodAgentFirewallSnapshot, params)
-	})
+	ok := agent_runtime.DispatchV2Event(uuid, v2.MethodAgentFirewallSnapshot, params)
 	if !ok {
 		return v2.FirewallResultParams{}, false, errQueueFull
 	}
@@ -141,12 +135,7 @@ func dispatchApply(uuid string, intent v2.FirewallIntent, holes []v2.FirewallHol
 		defer stopWait(requestID)
 	}
 	params := v2.FirewallApplyParams{RequestID: requestID, Intent: intent, ListenHoles: holes}
-	queued := false
-	agent_runtime.GuardRemoteDelivery(func() bool {
-		return remote.RemoteManagementEnabled()
-	}, func() {
-		queued = agent_runtime.DispatchV2Event(uuid, v2.MethodAgentFirewallApply, params)
-	})
+	queued := agent_runtime.DispatchV2Event(uuid, v2.MethodAgentFirewallApply, params)
 	if !queued {
 		_ = fwstore.MarkDelivery(uuid, fwstore.DeliveryFailed, "远程事件队列已满，请稍后重试", 0)
 		return v2.FirewallResultParams{}, false
@@ -188,12 +177,7 @@ func DispatchAdopt(uuid string, keys []string) (v2.FirewallResultParams, bool) {
 	startWait(requestID)
 	defer stopWait(requestID)
 	params := v2.FirewallAdoptParams{RequestID: requestID, Keys: keys}
-	ok := false
-	agent_runtime.GuardRemoteDelivery(func() bool {
-		return remote.RemoteManagementEnabled()
-	}, func() {
-		ok = agent_runtime.DispatchV2Event(uuid, v2.MethodAgentFirewallAdopt, params)
-	})
+	ok := agent_runtime.DispatchV2Event(uuid, v2.MethodAgentFirewallAdopt, params)
 	if !ok || (agent_runtime.GetConnectedClient(uuid) == nil && !agent_runtime.IsAgentOnline(uuid)) {
 		return v2.FirewallResultParams{}, false
 	}
@@ -206,12 +190,7 @@ func DispatchInstall(uuid string) (v2.FirewallResultParams, bool, error) {
 	startWait(requestID)
 	defer stopWait(requestID)
 	params := v2.FirewallInstallParams{RequestID: requestID}
-	ok := false
-	agent_runtime.GuardRemoteDelivery(func() bool {
-		return remote.RemoteManagementEnabled()
-	}, func() {
-		ok = agent_runtime.DispatchV2Event(uuid, v2.MethodAgentFirewallInstall, params)
-	})
+	ok := agent_runtime.DispatchV2Event(uuid, v2.MethodAgentFirewallInstall, params)
 	if !ok {
 		return v2.FirewallResultParams{}, false, errQueueFull
 	}
@@ -253,9 +232,6 @@ func SyncOnConnect(uuid string) {
 }
 
 func pushRow(row models.ClientFirewallIntent, force bool) {
-	if !remote.RemoteManagementEnabled() {
-		return
-	}
 	if row.Revision == 0 {
 		return
 	}
@@ -287,10 +263,7 @@ func pushRow(row models.ClientFirewallIntent, force bool) {
 	if err != nil {
 		return
 	}
-	if remote.AgentRemoteAllowed(client) != nil {
-		return
-	}
-	if !client.Firewall || client.FirewallVersion < v2.FirewallVersion {
+	if !NodeSupports(client) {
 		return
 	}
 	dispatchApply(row.Client, intent, ListenHoles(row.Client, intent), false)
@@ -353,37 +326,25 @@ var (
 )
 
 func EnsureApplyAllowed(uuid string) error {
-	if !remote.RemoteManagementEnabled() {
-		return ErrSiteRemoteOff
-	}
 	client, err := clients.GetClientByUUID(uuid)
 	if err != nil {
 		return err
 	}
-	switch UnavailableReason(client) {
-	case "agent_old":
+	if UnavailableReason(client) == "agent_old" {
 		if client.RemoteProtocol == 2 && (!client.Firewall || client.FirewallVersion < v2.FirewallVersion) {
 			return ErrFirewallUnsupported
 		}
 		return ErrAgentTooOld
-	case "remote_off":
-		return ErrAgentRemoteOff
 	}
 	return nil
 }
 
 func NodeSupports(client models.Client) bool {
-	return client.RemoteProtocol == 2 && client.RemoteControlEnabled && client.Firewall && client.FirewallVersion >= v2.FirewallVersion
+	return client.RemoteProtocol == 2 && client.Firewall && client.FirewallVersion >= v2.FirewallVersion
 }
 
 func UnavailableReason(client models.Client) string {
-	if client.RemoteProtocol != 2 {
-		return "agent_old"
-	}
-	if !client.RemoteControlEnabled {
-		return "remote_off"
-	}
-	if !client.Firewall || client.FirewallVersion < v2.FirewallVersion {
+	if client.RemoteProtocol != 2 || !client.Firewall || client.FirewallVersion < v2.FirewallVersion {
 		return "agent_old"
 	}
 	return ""

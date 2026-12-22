@@ -13,9 +13,36 @@ import (
 	"github.com/nuomiiiii/lite/pkg/rpc"
 	v2 "github.com/nuomiiiii/lite/protocol/v2"
 	agent_runtime "github.com/nuomiiiii/lite/web/agent"
-	"github.com/nuomiiiii/lite/web/api/remote"
 	"github.com/nuomiiiii/lite/web/firewall"
+	"github.com/nuomiiiii/lite/web/remotectl"
 )
+
+func firewallActor(ctx context.Context) (*rpc.ContextMeta, *rpc.JsonRpcError) {
+	if err := denyAPIKey(ctx); err != nil {
+		return nil, err
+	}
+	meta := rpc.MetaFromContext(ctx)
+	if meta == nil || meta.Principal == nil || meta.SessionToken == "" {
+		return nil, rpc.MakeError(rpc.PermissionDenied, "Firewall changes require an administrator session", nil)
+	}
+	return meta, nil
+}
+
+func consumeFirewallGrant(meta *rpc.ContextMeta, grant, pageID string) (time.Time, uint64, *rpc.JsonRpcError) {
+	expires, epoch, err := remotectl.TakeExecGrant(grant, meta.Principal.UserUUID, meta.SessionToken, pageID)
+	if err != nil {
+		return time.Time{}, 0, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
+	}
+	return expires, epoch, nil
+}
+
+func grantPayload(user, session, pageID string, expires time.Time, epoch uint64, payload map[string]any) map[string]any {
+	if next, nextExpires, err := remotectl.RotateExecGrant(user, session, pageID, expires, epoch); err == nil {
+		payload["next_grant"] = next
+		payload["expires_at"] = nextExpires.UTC()
+	}
+	return payload
+}
 
 func init() {
 	reg("getFirewall", adminGetFirewall, "Get per-node firewall intent")
@@ -42,9 +69,6 @@ func adminGetFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.J
 	if err := denyAPIKey(ctx); err != nil {
 		return nil, err
 	}
-	if !remote.RemoteManagementEnabled() {
-		return nil, rpc.MakeError(rpc.PermissionDenied, "站点未启用远程管理", nil)
-	}
 	var params struct {
 		UUID string `json:"uuid"`
 	}
@@ -66,9 +90,6 @@ func adminGetFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.J
 func adminSnapshotFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
 	if err := denyAPIKey(ctx); err != nil {
 		return nil, err
-	}
-	if !remote.RemoteManagementEnabled() {
-		return nil, rpc.MakeError(rpc.PermissionDenied, "站点未启用远程管理", nil)
 	}
 	var params struct {
 		UUID string `json:"uuid"`
@@ -100,7 +121,7 @@ func adminSnapshotFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *
 }
 
 func adminSaveFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	meta, rpcErr := scheduledExecActor(ctx)
+	meta, rpcErr := firewallActor(ctx)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -111,9 +132,6 @@ func adminSaveFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 	client, rpcErr := loadFirewallClient(params.UUID)
 	if rpcErr != nil {
 		return nil, rpcErr
-	}
-	if err := remote.AgentRemoteAllowed(client); err != nil {
-		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
 	}
 	if err := firewall.EnsureApplyAllowed(client.UUID); err != nil {
 		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
@@ -144,7 +162,7 @@ func adminSaveFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 	if err := firewall.GuardDefaultDeny(client.UUID, fwstore.IntentFromRow(row), intent); err != nil {
 		return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
 	}
-	expires, grantEpoch, rpcErr := consumeScheduledExecGrant(meta, params.Grant, params.PageID)
+	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -171,7 +189,7 @@ func adminSaveFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 }
 
 func adminAdoptFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	meta, rpcErr := scheduledExecActor(ctx)
+	meta, rpcErr := firewallActor(ctx)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -188,9 +206,6 @@ func adminAdoptFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 	client, rpcErr := loadFirewallClient(params.UUID)
 	if rpcErr != nil {
 		return nil, rpcErr
-	}
-	if err := remote.AgentRemoteAllowed(client); err != nil {
-		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
 	}
 	if err := firewall.EnsureApplyAllowed(client.UUID); err != nil {
 		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
@@ -249,7 +264,7 @@ func adminAdoptFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 	if err != nil {
 		return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
 	}
-	expires, grantEpoch, rpcErr := consumeScheduledExecGrant(meta, params.Grant, params.PageID)
+	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -298,7 +313,7 @@ func adminAdoptFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 }
 
 func adminInstallFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	meta, rpcErr := scheduledExecActor(ctx)
+	meta, rpcErr := firewallActor(ctx)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -314,13 +329,10 @@ func adminInstallFirewall(ctx context.Context, req *rpc.JsonRpcRequest) (any, *r
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	if err := remote.AgentRemoteAllowed(client); err != nil {
-		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
-	}
 	if err := firewall.EnsureApplyAllowed(client.UUID); err != nil {
 		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
 	}
-	expires, grantEpoch, rpcErr := consumeScheduledExecGrant(meta, params.Grant, params.PageID)
+	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}

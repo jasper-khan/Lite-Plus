@@ -8,7 +8,7 @@ import (
 )
 
 func TestPrivateApplicationPaths(t *testing.T) {
-	for _, path := range []string{"/admin", "/admin/settings", "/admin-app", "/admin-app/index.html", "/terminal", "/terminal/node-a"} {
+	for _, path := range []string{"/admin", "/admin/settings", "/admin-app", "/admin-app/index.html"} {
 		if !isPrivateApplicationPath(path) {
 			t.Fatalf("private path %q was not recognized", path)
 		}

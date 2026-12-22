@@ -135,18 +135,6 @@ func handleV2RPCWithPresence(uuid string, req v2.Request, allowWait, markPresenc
 			return v2.Error(req.ID, -32000, "failed to save ping result", err.Error())
 		}
 		return v2.Success(req.ID, gin.H{"status": "success"})
-	case v2.MethodAgentTaskResult:
-		var params v2.TaskResultParams
-		if err := bindV2Params(req.Params, &params); err != nil {
-			return v2.Error(req.ID, -32602, "invalid task result params", err.Error())
-		}
-		if params.TaskID == "" {
-			return v2.Error(req.ID, -32602, "invalid task result params", "task_id is required")
-		}
-		if err := ingestTaskResult(uuid, params); err != nil {
-			return v2.Error(req.ID, -32000, "failed to save task result", err.Error())
-		}
-		return v2.Success(req.ID, gin.H{"status": "success"})
 	case v2.MethodAgentRouteResult:
 		var params v2.RouteResultParams
 		if err := bindV2Params(req.Params, &params); err != nil {

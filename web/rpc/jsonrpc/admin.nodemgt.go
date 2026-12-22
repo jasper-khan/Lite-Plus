@@ -620,12 +620,12 @@ func nodemgtInboundUpsert(ctx context.Context, req *rpc.JsonRpcRequest) (any, *r
 			}
 		}
 		if nodePresent {
-			meta, rpcErr := scheduledExecActor(ctx)
+			meta, rpcErr := firewallActor(ctx)
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
 			grantMeta = meta
-			expires, grantEpoch, rpcErr = consumeScheduledExecGrant(meta, p.Grant, p.PageID)
+			expires, grantEpoch, rpcErr = consumeFirewallGrant(meta, p.Grant, p.PageID)
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
@@ -750,12 +750,12 @@ func nodemgtInboundDelete(ctx context.Context, req *rpc.JsonRpcRequest) (any, *r
 				return nil, nodemgtErr(err)
 			}
 		} else {
-			meta, rpcErr := scheduledExecActor(ctx)
+			meta, rpcErr := firewallActor(ctx)
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
 			grantMeta = meta
-			expires, grantEpoch, rpcErr = consumeScheduledExecGrant(meta, p.Grant, p.PageID)
+			expires, grantEpoch, rpcErr = consumeFirewallGrant(meta, p.Grant, p.PageID)
 			if rpcErr != nil {
 				return nil, rpcErr
 			}

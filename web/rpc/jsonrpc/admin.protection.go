@@ -9,7 +9,6 @@ import (
 	protstore "github.com/nuomiiiii/lite/database/protection"
 	"github.com/nuomiiiii/lite/pkg/rpc"
 	v2 "github.com/nuomiiiii/lite/protocol/v2"
-	"github.com/nuomiiiii/lite/web/api/remote"
 	"github.com/nuomiiiii/lite/web/protection"
 )
 
@@ -28,9 +27,6 @@ func init() {
 func adminGetProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
 	if err := denyAPIKey(ctx); err != nil {
 		return nil, err
-	}
-	if !remote.RemoteManagementEnabled() {
-		return nil, rpc.MakeError(rpc.PermissionDenied, "站点未启用远程管理", nil)
 	}
 	var params struct {
 		UUID string `json:"uuid"`
@@ -52,9 +48,6 @@ func adminGetProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc
 func adminPrecheckProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
 	if err := denyAPIKey(ctx); err != nil {
 		return nil, err
-	}
-	if !remote.RemoteManagementEnabled() {
-		return nil, rpc.MakeError(rpc.PermissionDenied, "站点未启用远程管理", nil)
 	}
 	var params struct {
 		UUID string `json:"uuid"`
@@ -88,7 +81,7 @@ func adminPrecheckProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any,
 }
 
 func adminUpgradeProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	meta, rpcErr := scheduledExecActor(ctx)
+	meta, rpcErr := firewallActor(ctx)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -104,13 +97,10 @@ func adminUpgradeProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, 
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	if err := remote.AgentRemoteAllowed(client); err != nil {
-		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
-	}
 	if err := protection.EnsureApplyAllowed(client.UUID); err != nil {
 		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
 	}
-	expires, grantEpoch, rpcErr := consumeScheduledExecGrant(meta, params.Grant, params.PageID)
+	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -128,7 +118,7 @@ func adminUpgradeProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, 
 }
 
 func adminSaveProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	meta, rpcErr := scheduledExecActor(ctx)
+	meta, rpcErr := firewallActor(ctx)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -145,16 +135,13 @@ func adminSaveProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rp
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	if err := remote.AgentRemoteAllowed(client); err != nil {
-		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
-	}
 	if err := protection.EnsureApplyAllowed(client.UUID); err != nil {
 		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
 	}
 	if _, err := protection.NormalizeConfig(params.Config); err != nil {
 		return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
 	}
-	expires, grantEpoch, rpcErr := consumeScheduledExecGrant(meta, params.Grant, params.PageID)
+	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -171,7 +158,7 @@ func adminSaveProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rp
 }
 
 func adminPreviewProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	meta, rpcErr := scheduledExecActor(ctx)
+	meta, rpcErr := firewallActor(ctx)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -190,13 +177,10 @@ func adminPreviewProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, 
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	if err := remote.AgentRemoteAllowed(client); err != nil {
-		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
-	}
 	if err := protection.EnsureApplyAllowed(client.UUID); err != nil {
 		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
 	}
-	expires, grantEpoch, rpcErr := consumeScheduledExecGrant(meta, params.Grant, params.PageID)
+	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -222,7 +206,7 @@ func adminPreviewProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, 
 }
 
 func adminUnbanProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	meta, rpcErr := scheduledExecActor(ctx)
+	meta, rpcErr := firewallActor(ctx)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -241,13 +225,10 @@ func adminUnbanProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *r
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	if err := remote.AgentRemoteAllowed(client); err != nil {
-		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
-	}
 	if err := protection.EnsureApplyAllowed(client.UUID); err != nil {
 		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
 	}
-	expires, grantEpoch, rpcErr := consumeScheduledExecGrant(meta, params.Grant, params.PageID)
+	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -267,9 +248,6 @@ func adminListProtectionGroups(ctx context.Context, req *rpc.JsonRpcRequest) (an
 	if err := denyAPIKey(ctx); err != nil {
 		return nil, err
 	}
-	if !remote.RemoteManagementEnabled() {
-		return nil, rpc.MakeError(rpc.PermissionDenied, "站点未启用远程管理", nil)
-	}
 	groups, err := protstore.ListGroups()
 	if err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
@@ -278,7 +256,7 @@ func adminListProtectionGroups(ctx context.Context, req *rpc.JsonRpcRequest) (an
 }
 
 func adminSaveProtectionGroup(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	meta, rpcErr := scheduledExecActor(ctx)
+	meta, rpcErr := firewallActor(ctx)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -294,7 +272,7 @@ func adminSaveProtectionGroup(ctx context.Context, req *rpc.JsonRpcRequest) (any
 	if err := req.BindParams(&params); err != nil {
 		return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
 	}
-	expires, grantEpoch, rpcErr := consumeScheduledExecGrant(meta, params.Grant, params.PageID)
+	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -317,7 +295,7 @@ func adminSaveProtectionGroup(ctx context.Context, req *rpc.JsonRpcRequest) (any
 }
 
 func adminDeleteProtectionGroup(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
-	meta, rpcErr := scheduledExecActor(ctx)
+	meta, rpcErr := firewallActor(ctx)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -330,7 +308,7 @@ func adminDeleteProtectionGroup(ctx context.Context, req *rpc.JsonRpcRequest) (a
 	if err := req.BindParams(&params); err != nil {
 		return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
 	}
-	expires, grantEpoch, rpcErr := consumeScheduledExecGrant(meta, params.Grant, params.PageID)
+	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}

@@ -49,13 +49,11 @@ import (
 	"github.com/nuomiiiii/lite/web/api/admin"
 	"github.com/nuomiiiii/lite/web/firewall"
 	installweb "github.com/nuomiiiii/lite/web/install"
-	"github.com/nuomiiiii/lite/web/mcp"
 	"github.com/nuomiiiii/lite/web/oauth"
 	"github.com/nuomiiiii/lite/web/protection"
 	frontendpublic "github.com/nuomiiiii/lite/web/public"
 	"github.com/nuomiiiii/lite/web/remotectl"
 	"github.com/nuomiiiii/lite/web/router"
-	"github.com/nuomiiiii/lite/web/scheduledexec"
 	"github.com/nuomiiiii/lite/web/security"
 	storageupdateweb "github.com/nuomiiiii/lite/web/storageupdate"
 	"github.com/nuomiiiii/lite/web/upload"
@@ -142,14 +140,8 @@ func (a *App) Bootstrap() error {
 	if err := normalizeSiteFactoryDefaults(); err != nil {
 		return fmt.Errorf("failed to normalize site factory defaults: %w", err)
 	}
-	if err := migrateAllowRemoteManagement(); err != nil {
-		return fmt.Errorf("failed to migrate remote management setting: %w", err)
-	}
 	if err := migrateSessionTTLCap(); err != nil {
 		return fmt.Errorf("failed to cap legacy session expiry: %w", err)
-	}
-	if err := mcp.InvalidateActiveLeases(); err != nil {
-		logger.Errorf("mcp", "Failed to invalidate leftover MCP leases after restart: %v", err)
 	}
 
 	conf, err := config.GetManyAs[config.Settings]()
@@ -186,22 +178,6 @@ func normalizeSiteFactoryDefaults() error {
 		updates[config.SiteFactoryDefaultsKey] = true
 	}
 	return config.SetMany(updates)
-}
-
-// migrateAllowRemoteManagement keeps remote management on for existing
-// installations and leaves new databases at the Settings default (off).
-func migrateAllowRemoteManagement() error {
-	all, err := config.GetAll()
-	if err != nil {
-		return err
-	}
-	if _, exists := all[config.AllowRemoteManagementKey]; exists {
-		return nil
-	}
-	if _, hasSite := all[config.SitenameKey]; hasSite {
-		return config.Set(config.AllowRemoteManagementKey, true)
-	}
-	return nil
 }
 
 func migrateSessionTTLCap() error {
@@ -558,12 +534,6 @@ func (a *App) StartBackground() error {
 		return nil
 	})
 
-	stopExecTimeoutSweep := startExpiredExecEventSweep()
-	a.addCleanup("exec-event-timeout", func(context.Context) error {
-		stopExecTimeoutSweep()
-		return nil
-	})
-
 	registerScheduledWork()
 	a.addCleanup("scheduler", func(context.Context) error {
 		corn.StopAll()
@@ -613,28 +583,6 @@ func (a *App) StartBackground() error {
 		return nil
 	})
 	return nil
-}
-
-func startExpiredExecEventSweep() func() {
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				agent_runtime.SweepExpiredV2Events()
-			}
-		}
-	}()
-	return func() {
-		close(stop)
-		<-done
-	}
 }
 
 // registerReloadHandlers 把此前散落各处的 config.Subscribe 统一登记到 reload 管理器。
@@ -690,9 +638,6 @@ func (a *App) registerReloadHandlers(cors *security.CorsController) {
 func (a *App) BuildRouter() error {
 	if err := upload.DefaultStore.CleanupAll(); err != nil {
 		logger.Errorf("upload", "Failed to clean interrupted uploads: %v", err)
-	}
-	if err := mcp.CleanupTransferTempDir(); err != nil {
-		logger.Errorf("mcp", "Failed to clean interrupted MCP file transfers: %v", err)
 	}
 	r := gin.New()
 	r.Use(logger.GinLogger())
@@ -865,8 +810,6 @@ func registerScheduledWork() {
 		logger.Errorf("server", "Failed to ensure traffic report metric retention: %v", err)
 	}
 
-	scheduledexec.Start()
-
 	if err := corn.AddFunc("records:cleanup", "@every 30m", cleanupScheduledData); err != nil {
 		logger.ErrorArgs("server", "Failed to add cleanup scheduled task:", err)
 	}
@@ -923,19 +866,9 @@ func registerScheduledWork() {
 	}()
 }
 
-const taskResultRetentionDays = 30
-
 func cleanupScheduledData() {
-	before := time.Now().UTC().Add(-24 * time.Hour * taskResultRetentionDays)
-	if err := tasks.ClearTaskResultsByTimeBefore(before); err != nil {
-		logger.Errorf("server", "Failed to clean expired task results: %v", err)
-	}
-
 	auditlog.RemoveOldLogs()
 	accounts.RemoveExpiredSessions()
-	if err := mcp.CleanupHistory(); err != nil {
-		logger.Errorf("server", "Failed to clean MCP history: %v", err)
-	}
 	if err := tasks.CleanupMainlandReachabilityData(); err != nil {
 		logger.Errorf("server", "Failed to clean mainland reachability samples: %v", err)
 	}

@@ -11,7 +11,6 @@ import (
 	"github.com/nuomiiiii/lite/database/tasks"
 	v2 "github.com/nuomiiiii/lite/protocol/v2"
 	agent_runtime "github.com/nuomiiiii/lite/web/agent"
-	"github.com/nuomiiiii/lite/web/mcp"
 )
 
 // ingest.go
@@ -47,13 +46,9 @@ func ingestBasicInfo(uuid string, info map[string]interface{}, fallbackIP string
 
 func ingestMCPCapability(uuid string, params v2.PullParams) {
 	clients.SetVLESSReverseCapability(uuid, slices.Contains(params.Capabilities, v2.CapabilityVLESSReverse))
-	full := false
 	firewall := false
 	protection := false
 	for _, capability := range params.Capabilities {
-		if capability == v2.CapabilityMCPFull {
-			full = true
-		}
 		if capability == v2.CapabilityFirewall {
 			firewall = true
 		}
@@ -61,11 +56,6 @@ func ingestMCPCapability(uuid string, params v2.PullParams) {
 			protection = true
 		}
 	}
-	version := 0
-	if full && params.CapabilityVersions != nil {
-		version = params.CapabilityVersions[v2.CapabilityMCPFull]
-	}
-	clients.SetMCPCapability(uuid, full, version)
 	fwVersion := 0
 	if firewall && params.CapabilityVersions != nil {
 		fwVersion = params.CapabilityVersions[v2.CapabilityFirewall]
@@ -104,20 +94,4 @@ func pingResultTimeAt(finishedAt, now time.Time) time.Time {
 		return now
 	}
 	return candidate
-}
-
-func ingestTaskResult(uuid string, params v2.TaskResultParams) error {
-	finishedAt := params.FinishedAt
-	if finishedAt.IsZero() {
-		finishedAt = time.Now().UTC()
-	}
-	completed := mcp.CompleteOperation(params.TaskID, uuid, params)
-	err := tasks.SaveIncomingTaskResult(params.TaskID, uuid, params.Result, params.Status, params.ExitCode, finishedAt)
-	if err == nil || completed {
-		// Drop the queued copy. Leaving it until the event TTL lets a later
-		// expiry write "delivery timeout" over the output the node just sent.
-		agent_runtime.RemoveV2EventsByTaskID(uuid, params.TaskID)
-		return nil
-	}
-	return err
 }

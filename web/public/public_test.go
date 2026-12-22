@@ -313,9 +313,6 @@ func TestCustomHTMLIsLimitedToPublicPages(t *testing.T) {
 		{path: "/index.html", wantCustom: true},
 		{path: "/admin"},
 		{path: "/admin/settings"},
-		{path: "/admin/exec"},
-		{path: "/terminal"},
-		{path: "/terminal/session"},
 		{path: "/install"},
 		{path: "/manage"},
 	}
@@ -383,14 +380,6 @@ func TestCustomHTMLIsLimitedToPublicPages(t *testing.T) {
 			}
 		} else if got != "no-store, no-cache, must-revalidate" {
 			t.Fatalf("GET %s Cache-Control = %q", tt.path, got)
-		}
-		if tt.path == "/terminal" || strings.HasPrefix(tt.path, "/terminal/") {
-			if got := recorder.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
-				t.Fatalf("GET %s CSP = %q", tt.path, got)
-			}
-			if got := recorder.Header().Get("X-Frame-Options"); got != "DENY" {
-				t.Fatalf("GET %s X-Frame-Options = %q", tt.path, got)
-			}
 		}
 	}
 }

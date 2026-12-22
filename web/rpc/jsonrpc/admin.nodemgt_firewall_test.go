@@ -13,7 +13,7 @@ func TestInboundFirewallMutationsConsumeExecGrant(t *testing.T) {
 	}
 	text := string(src)
 	upsert := extractGoFunc(text, "func nodemgtInboundUpsert")
-	if !strings.Contains(upsert, "consumeScheduledExecGrant(") {
+	if !strings.Contains(upsert, "consumeFirewallGrant(") {
 		t.Fatal("inbound upsert does not consume an exec grant for firewall changes")
 	}
 	if !strings.Contains(upsert, "firewall.EnsureApplyAllowed(") {
@@ -26,13 +26,13 @@ func TestInboundFirewallMutationsConsumeExecGrant(t *testing.T) {
 		t.Fatal("inbound upsert must skip the exec grant after the node is gone")
 	}
 	check := strings.Index(upsert, "firewall.CheckInboundHostStack(")
-	grant := strings.Index(upsert, "consumeScheduledExecGrant(")
+	grant := strings.Index(upsert, "consumeFirewallGrant(")
 	save := strings.Index(upsert, "UpsertInbound(")
 	if check < 0 || grant < 0 || save < 0 || check > grant || check > save {
 		t.Fatal("inbound upsert must reject a missing host stack before consuming a grant or saving")
 	}
 	del := extractGoFunc(text, "func nodemgtInboundDelete")
-	if !strings.Contains(del, "consumeScheduledExecGrant(") {
+	if !strings.Contains(del, "consumeFirewallGrant(") {
 		t.Fatal("deleting a linked inbound does not consume an exec grant")
 	}
 }
@@ -45,7 +45,7 @@ func TestSaveFirewallValidatesBeforeGrant(t *testing.T) {
 	save := extractGoFunc(string(src), "func adminSaveFirewall")
 	guard := strings.Index(save, "firewall.GuardDefaultDeny(")
 	ensure := strings.Index(save, "firewall.EnsureApplyAllowed(")
-	grant := strings.Index(save, "consumeScheduledExecGrant(")
+	grant := strings.Index(save, "consumeFirewallGrant(")
 	if ensure < 0 || guard < 0 || grant < 0 {
 		t.Fatal("save must check capability, default deny, and consume a grant")
 	}
@@ -84,7 +84,7 @@ func TestSaveFirewallValidatesBeforeGrant(t *testing.T) {
 	}
 	adopt := extractGoFunc(string(src), "func adminAdoptFirewall")
 	ensure = strings.Index(adopt, "firewall.EnsureApplyAllowed(")
-	grant = strings.Index(adopt, "consumeScheduledExecGrant(")
+	grant = strings.Index(adopt, "consumeFirewallGrant(")
 	loaded := strings.Index(adopt, "host rules are not loaded")
 	if ensure < 0 || grant < 0 || loaded < 0 || ensure > grant || loaded > grant {
 		t.Fatal("adopt must not consume the exec grant before capability and snapshot checks")
@@ -95,4 +95,17 @@ func TestSaveFirewallValidatesBeforeGrant(t *testing.T) {
 	if strings.Index(adopt, "DispatchApply(") < 0 || strings.Index(adopt, "DispatchAdopt(") < strings.Index(adopt, "DispatchApply(") {
 		t.Fatal("adopt must apply Plus rules before disable-original")
 	}
+}
+
+func extractGoFunc(src, signature string) string {
+	start := strings.Index(src, signature)
+	if start < 0 {
+		return ""
+	}
+	rest := src[start+len(signature):]
+	next := strings.Index(rest, "\nfunc ")
+	if next < 0 {
+		return src[start:]
+	}
+	return src[start : start+len(signature)+next]
 }

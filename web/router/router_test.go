@@ -155,16 +155,25 @@ func TestRegisterRemovesLegacyAgentAndTerminalRoutes(t *testing.T) {
 		"POST /api/clients/uploadBasicInfo",
 		"GET /api/clients/terminal",
 		"GET /api/admin/client/:uuid/terminal",
+		"GET /api/clients/remote",
+		"GET /api/admin/client/remote",
+		"POST /api/admin/client/remote/session",
+		"POST /api/admin/client/remote/session/cancel",
+		"POST /api/admin/task/exec",
+		"GET /api/admin/scheduled-exec",
+		"GET /api/admin/clipboard",
+		"GET /api/admin/settings/xtermjs",
+		"GET /mcp",
 	} {
 		if routes[route] {
 			t.Fatalf("removed route is still registered: %s", route)
 		}
 	}
-	if !routes["GET /api/clients/v2/rpc"] || !routes["POST /api/clients/v2/rpc"] || !routes["GET /api/clients/remote"] {
-		t.Fatal("current v2 and remote agent routes are missing")
+	if !routes["GET /api/clients/v2/rpc"] || !routes["POST /api/clients/v2/rpc"] {
+		t.Fatal("current v2 agent routes are missing")
 	}
 	if !routes["POST /api/admin/client/remote/authorize"] || !routes["POST /api/admin/client/remote/revoke"] {
-		t.Fatal("remote grant routes are missing")
+		t.Fatal("re-auth grant routes are missing")
 	}
 	if !routes["POST /api/admin/account/passkeys/confirm/options"] || !routes["GET /api/admin/oauth2/confirm-passkey"] {
 		t.Fatal("passkey confirmation routes are missing")

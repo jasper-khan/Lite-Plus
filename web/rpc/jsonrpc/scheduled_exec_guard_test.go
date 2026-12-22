@@ -6,33 +6,6 @@ import (
 	"testing"
 )
 
-func TestTaskReadsDenyAPIKey(t *testing.T) {
-	src, err := os.ReadFile("admin.task.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(src)
-	for _, name := range []string{
-		"func adminGetTasks(",
-		"func adminGetTaskById(",
-		"func adminGetTasksByClientId(",
-		"func adminGetSpecificTaskResult(",
-		"func adminGetTaskResultsByTaskId(",
-	} {
-		start := strings.Index(text, name)
-		if start < 0 {
-			t.Fatalf("missing %s", name)
-		}
-		body := text[start:]
-		if next := strings.Index(body[len(name):], "\nfunc "); next >= 0 {
-			body = body[:len(name)+next]
-		}
-		if !strings.Contains(body, "denyAPIKey(ctx)") {
-			t.Fatalf("%s accepts API keys", name)
-		}
-	}
-}
-
 func TestAdminDispatchRechecksHumanSession(t *testing.T) {
 	src, err := os.ReadFile("dispatch.go")
 	if err != nil {

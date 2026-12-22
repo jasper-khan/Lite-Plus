@@ -996,7 +996,7 @@ func applyPrivilegedPageHeaders(c *gin.Context) {
 }
 
 func isPrivateApplicationPath(requestPath string) bool {
-	for _, prefix := range []string{"/admin-app", "/admin", "/terminal", "/install", "/manage"} {
+	for _, prefix := range []string{"/admin-app", "/admin", "/install", "/manage"} {
 		if requestPath == prefix || strings.HasPrefix(requestPath, prefix+"/") {
 			return true
 		}
