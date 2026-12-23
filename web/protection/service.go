@@ -94,9 +94,10 @@ func SaveConfig(uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionC
 		return nil, err
 	}
 	normalized.Revision = row.Revision
-	matchedTargets, _ := protstore.ActiveWhitelistedTargets(uuid, normalized.Whitelist)
+	// Whitelist saves are node-local: revoke only this node's non-group DB bans and
+	// push a single coalesced applyConfig event so group peers stay untouched and
+	// CIDR matches cannot overflow the 128-slot event queue.
 	_ = protstore.RevokeWhitelisted(uuid, normalized.Whitelist)
-	unbanWhitelisted(uuid, append(append([]string(nil), normalized.Whitelist...), matchedTargets...))
 	if err := DispatchApply(uuid, normalized, false); err != nil {
 		_ = protstore.MarkDelivery(uuid, protstore.DeliveryQueued, "", 0)
 		if err == errQueueFull {
@@ -330,38 +331,6 @@ func banViews(rows []models.ProtectionBan) []map[string]any {
 
 func emptyGroupSnapshot(groupID string, revision uint64) v2.ProtectionGroupSnapshot {
 	return v2.ProtectionGroupSnapshot{Group: groupID, Revision: revision}
-}
-
-func unbanWhitelisted(uuid string, ips []string) {
-	if len(ips) == 0 {
-		return
-	}
-	now := time.Now().UTC()
-	memberships, _ := protstore.ListMemberships(uuid)
-	dispatched := map[string]struct{}{}
-	for _, raw := range ips {
-		ip, ok := v2.NormalizeProtectionBanTarget(raw)
-		if !ok {
-			continue
-		}
-		if _, dup := dispatched[ip]; dup {
-			continue
-		}
-		dispatched[ip] = struct{}{}
-		_ = DispatchUnban(uuid, v2.ProtectionUnbanParams{
-			IP:      ip,
-			Local:   true,
-			ResetAt: now.Format(time.RFC3339Nano),
-		})
-		seen := map[string]struct{}{}
-		for _, member := range memberships {
-			if _, ok := seen[member.GroupID]; ok {
-				continue
-			}
-			seen[member.GroupID] = struct{}{}
-			_ = Unban(uuid, ip, member.GroupID, true)
-		}
-	}
 }
 
 func groupSnapshot(group *models.ProtectionGroup) (v2.ProtectionGroupSnapshot, error) {

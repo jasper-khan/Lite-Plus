@@ -943,33 +943,6 @@ func LocalAutoSourceNodes(groupID, ip string) map[string]bool {
 	return out
 }
 
-func ActiveWhitelistedTargets(uuid string, whitelist []string) ([]string, error) {
-	if len(whitelist) == 0 {
-		return nil, nil
-	}
-	var rows []models.ProtectionBan
-	err := dbcore.GetDBInstance().
-		Select("ban_id", "ip").
-		Where("status = ? AND (source_node = ? OR group_id IN (SELECT group_id FROM protection_group_members WHERE client = ?))", v2.ProtectionBanActive, uuid, uuid).
-		Find(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-	seen := map[string]struct{}{}
-	var out []string
-	for _, row := range rows {
-		if !v2.ProtectionWhitelistMatches(whitelist, row.IP) {
-			continue
-		}
-		if _, ok := seen[row.IP]; ok {
-			continue
-		}
-		seen[row.IP] = struct{}{}
-		out = append(out, row.IP)
-	}
-	return out, nil
-}
-
 func RevokeWhitelisted(uuid string, ips []string) error {
 	if len(ips) == 0 {
 		return nil
@@ -977,7 +950,7 @@ func RevokeWhitelisted(uuid string, ips []string) error {
 	var rows []models.ProtectionBan
 	err := dbcore.GetDBInstance().
 		Select("ban_id", "ip").
-		Where("status = ? AND (source_node = ? OR group_id IN (SELECT group_id FROM protection_group_members WHERE client = ?))", v2.ProtectionBanActive, uuid, uuid).
+		Where("status = ? AND source_node = ? AND group_id = ''", v2.ProtectionBanActive, uuid).
 		Find(&rows).Error
 	if err != nil {
 		return err

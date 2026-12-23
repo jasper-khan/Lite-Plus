@@ -82,8 +82,9 @@ func TestUpdateGroupClearsLeaversAndDisabledGroups(t *testing.T) {
 	if !strings.Contains(update, "RecordLeave") || !strings.Contains(update, "!row.Enabled") {
 		t.Fatal("leave and disable must send empty snapshots")
 	}
-	if !strings.Contains(text, "unbanWhitelisted") {
-		t.Fatal("whitelist save must unban peers, not only prune local rows")
+	save := extractFunc(text, "func SaveConfig")
+	if !strings.Contains(save, "DispatchApply") || strings.Contains(save, "unbanWhitelisted") {
+		t.Fatal("whitelist save must push applyConfig directly without cross-node unban fanout")
 	}
 	shared := extractFunc(text, "func fanoutSharedBan")
 	if !strings.Contains(shared, "ClaimSharedFanout") {

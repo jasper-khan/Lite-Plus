@@ -315,29 +315,43 @@ func TestExtrasIntelReportAndCIDRWhitelist(t *testing.T) {
 		t.Fatalf("intel status lost after stats report: %+v", rep)
 	}
 
+	nodePeer := "node-peer-" + uuid.NewString()[:8]
+	groupID := "grp-wl-" + uuid.NewString()[:8]
+	t.Cleanup(func() {
+		_ = DeleteClient(nodePeer)
+		_ = DeleteGroup(groupID)
+	})
+	if err := SaveGroup(&models.ProtectionGroup{ID: groupID, Name: "wl-test", Enabled: true, Revision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceMembers(groupID, []string{nodeUUID, nodePeer}); err != nil {
+		t.Fatal(err)
+	}
+
 	db := dbcore.GetDBInstance()
 	now := time.Now().UTC()
 	for _, b := range []models.ProtectionBan{
 		{BanID: "b1-" + nodeUUID, EventID: "e1-" + nodeUUID, IP: "10.0.0.55", SourceNode: nodeUUID, ReasonType: v2.ProtectionReasonSSHAuth, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Status: v2.ProtectionBanActive},
 		{BanID: "b2-" + nodeUUID, EventID: "e2-" + nodeUUID, IP: "2001:db8:a:b::/64", SourceNode: nodeUUID, ReasonType: v2.ProtectionReasonSSHAuth, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Status: v2.ProtectionBanActive},
 		{BanID: "b3-" + nodeUUID, EventID: "e3-" + nodeUUID, IP: "198.51.100.9", SourceNode: nodeUUID, ReasonType: v2.ProtectionReasonSSHAuth, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Status: v2.ProtectionBanActive},
+		{BanID: "b4-" + nodePeer, EventID: "e4-" + nodePeer, IP: "10.0.0.99", SourceNode: nodePeer, GroupID: groupID, ReasonType: v2.ProtectionReasonShared, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Status: v2.ProtectionBanActive},
 	} {
 		if err := db.Create(&b).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
 	wl := []string{"10.0.0.0/24", "2001:db8:a::/48"}
-	matched, err := ActiveWhitelistedTargets(nodeUUID, wl)
-	if err != nil || len(matched) != 2 {
-		t.Fatalf("ActiveWhitelistedTargets = %v %v", matched, err)
-	}
 	if err := RevokeWhitelisted(nodeUUID, wl); err != nil {
 		t.Fatal(err)
 	}
-	var activeCount int64
-	db.Model(&models.ProtectionBan{}).Where("source_node = ? AND status = ?", nodeUUID, v2.ProtectionBanActive).Count(&activeCount)
-	if activeCount != 1 {
-		t.Fatalf("expected 1 active ban remaining after CIDR whitelist revoke, got %d", activeCount)
+	var localActive, peerActive int64
+	db.Model(&models.ProtectionBan{}).Where("source_node = ? AND status = ?", nodeUUID, v2.ProtectionBanActive).Count(&localActive)
+	db.Model(&models.ProtectionBan{}).Where("ban_id = ? AND status = ?", "b4-"+nodePeer, v2.ProtectionBanActive).Count(&peerActive)
+	if localActive != 1 {
+		t.Fatalf("expected 1 active local ban remaining after CIDR whitelist revoke, got %d", localActive)
+	}
+	if peerActive != 1 {
+		t.Fatalf("single-node whitelist must not revoke peer group ban, got %d", peerActive)
 	}
 }
 
