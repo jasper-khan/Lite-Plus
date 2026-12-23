@@ -21,6 +21,7 @@ const (
 	upgradeWait    = 4 * time.Minute
 	applyWait      = 60 * time.Second
 	previewWait    = 20 * time.Second
+	syncIntelWait  = 90 * time.Second
 	applyRetrySkew = 10 * time.Second
 )
 
@@ -78,6 +79,9 @@ func CompleteResult(uuid string, result v2.ProtectionResultParams) {
 		if result.Capability.RuntimeReady && result.Capability.RuntimeEnabled {
 			_ = protstore.MarkRuntimeWanted(uuid, true)
 		}
+	}
+	if result.Intel != nil {
+		_ = protstore.SaveReport(uuid, v2.ProtectionReportParams{Intel: result.Intel})
 	}
 	switch result.Kind {
 	case v2.ProtectionKindApplyConfig:
@@ -209,6 +213,17 @@ func DispatchPreview(uuid string, params v2.ProtectionPreviewParams) (v2.Protect
 		return v2.ProtectionResultParams{}, false, err
 	}
 	result, got := waitFor(params.RequestID, previewWait)
+	return result, got, nil
+}
+
+func DispatchSyncIntel(uuid string) (v2.ProtectionResultParams, bool, error) {
+	id := newRequestID()
+	startWait(id)
+	defer stopWait(id)
+	if err := send(uuid, v2.MethodAgentProtectionSyncIntel, v2.ProtectionRequest{RequestID: id}); err != nil {
+		return v2.ProtectionResultParams{}, false, err
+	}
+	result, got := waitFor(id, syncIntelWait)
 	return result, got, nil
 }
 
@@ -461,7 +476,7 @@ func finishUpgrade(uuid string, result v2.ProtectionResultParams) {
 }
 
 func ingestLocalHit(uuid string, hit v2.ProtectionBanReason, report v2.ProtectionReportParams) error {
-	ip, ok := v2.NormalizeProtectionIP(hit.IP)
+	ip, ok := v2.NormalizeProtectionBanTarget(hit.IP)
 	if !ok {
 		return nil
 	}

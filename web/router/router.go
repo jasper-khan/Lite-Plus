@@ -179,6 +179,7 @@ func registerAdminRoutes(r *gin.Engine) {
 	g.POST("/protection/:uuid/upgrade", jsonRpc.Bind("admin:upgradeProtection", jsonRpc.WithPath("uuid")))
 	g.POST("/protection/:uuid/preview", jsonRpc.Bind("admin:previewProtection", jsonRpc.WithPath("uuid")))
 	g.POST("/protection/:uuid/unban", jsonRpc.Bind("admin:unbanProtection", jsonRpc.WithPath("uuid")))
+	g.POST("/protection/:uuid/intel/sync", jsonRpc.Bind("admin:syncProtectionIntel", jsonRpc.WithPath("uuid")))
 	g.GET("/protection-groups", jsonRpc.Bind("admin:listProtectionGroups"))
 	g.POST("/protection-groups", jsonRpc.Bind("admin:saveProtectionGroup"))
 	g.DELETE("/protection-groups/:id", jsonRpc.Bind("admin:deleteProtectionGroup", jsonRpc.WithPath("id")))

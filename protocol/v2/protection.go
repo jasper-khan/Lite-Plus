@@ -3,6 +3,8 @@ package v2
 import (
 	"fmt"
 	"net"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -18,6 +20,7 @@ const (
 	MethodAgentProtectionUnban         = "agent.protection.unban"
 	MethodAgentProtectionGroupSnapshot = "agent.protection.groupSnapshot"
 	MethodAgentProtectionPreview       = "agent.protection.preview"
+	MethodAgentProtectionSyncIntel     = "agent.protection.syncIntel"
 	MethodAgentProtectionResult        = "agent.protection.result"
 	MethodAgentProtectionReport        = "agent.protection.report"
 
@@ -32,6 +35,7 @@ const (
 	ProtectionKindUnban         = "unban"
 	ProtectionKindGroupSnapshot = "group_snapshot"
 	ProtectionKindPreview       = "preview"
+	ProtectionKindSyncIntel     = "sync_intel"
 	ProtectionKindReport        = "report"
 
 	ProtectionModeObserve = "observe"
@@ -64,6 +68,14 @@ const (
 
 	ProtectionDefaultBanSec   = 600
 	ProtectionBanPermanentSec = -1
+
+	DefaultProtectionIntelSourceURL     = "https://raw.githubusercontent.com/borestad/blocklist-abuseipdb/{commit}/abuseipdb-s100-14d.ipv4"
+	DefaultProtectionIntelCommitURL     = "https://api.github.com/repos/borestad/blocklist-abuseipdb/commits?path=abuseipdb-s100-14d.ipv4&per_page=1"
+	DefaultProtectionIntelIntervalHours = 6
+
+	DefaultProtectionBackoffMultiplier  = 2
+	DefaultProtectionBackoffMaxSec      = 86400
+	DefaultProtectionBackoffWindowHours = 24
 )
 
 type ProtectionFeatures struct {
@@ -130,14 +142,43 @@ type ProtectionPolicy struct {
 	SourceID         string   `json:"source_id,omitempty"`
 }
 
+type ProtectionIntelConfig struct {
+	Enabled           bool   `json:"enabled"`
+	SourceURL         string `json:"source_url,omitempty"`
+	CommitURL         string `json:"commit_url,omitempty"`
+	SyncIntervalHours int    `json:"sync_interval_hours,omitempty"`
+}
+
+type ProtectionIntelStatus struct {
+	Enabled       bool   `json:"enabled"`
+	Active        bool   `json:"active"`
+	IPv4Count     int    `json:"ipv4_count"`
+	IPv6Count     int    `json:"ipv6_count"`
+	LastSyncAt    string `json:"last_sync_at,omitempty"`
+	LastAttemptAt string `json:"last_attempt_at,omitempty"`
+	SourceCommit  string `json:"source_commit,omitempty"`
+	SHA256        string `json:"sha256,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+}
+
+type ProtectionBackoffConfig struct {
+	Enabled        bool `json:"enabled"`
+	Multiplier     int  `json:"multiplier,omitempty"`
+	MaxDurationSec int  `json:"max_duration_sec,omitempty"`
+	WindowHours    int  `json:"window_hours,omitempty"`
+}
+
 type ProtectionConfig struct {
-	Revision       uint64                `json:"revision"`
-	Enabled        bool                  `json:"enabled"`
-	RuntimeEnabled bool                  `json:"runtime_enabled"`
-	Whitelist      []string              `json:"whitelist,omitempty"`
-	Sources        []ProtectionLogSource `json:"sources,omitempty"`
-	Policies       []ProtectionPolicy    `json:"policies,omitempty"`
-	CounterResetAt map[string]string     `json:"counter_reset_at,omitempty"`
+	Revision       uint64                   `json:"revision"`
+	Enabled        bool                     `json:"enabled"`
+	RuntimeEnabled bool                     `json:"runtime_enabled"`
+	Whitelist      []string                 `json:"whitelist,omitempty"`
+	Sources        []ProtectionLogSource    `json:"sources,omitempty"`
+	Policies       []ProtectionPolicy       `json:"policies,omitempty"`
+	CounterResetAt map[string]string        `json:"counter_reset_at,omitempty"`
+	Intel          *ProtectionIntelConfig   `json:"intel,omitempty"`
+	IPv6Prefix64   bool                     `json:"ipv6_prefix_64,omitempty"`
+	Backoff        *ProtectionBackoffConfig `json:"backoff,omitempty"`
 }
 
 type ProtectionBanReason struct {
@@ -258,6 +299,7 @@ type ProtectionResultParams struct {
 	PackageInstalled bool                      `json:"package_installed,omitempty"`
 	RuntimeApplied   bool                      `json:"runtime_applied,omitempty"`
 	Restored         bool                      `json:"restored,omitempty"`
+	Intel            *ProtectionIntelStatus    `json:"intel,omitempty"`
 }
 
 type ProtectionReportParams struct {
@@ -267,12 +309,25 @@ type ProtectionReportParams struct {
 	SourceStats  []ProtectionSourceStats `json:"source_stats,omitempty"`
 	Nflog        []ProtectionNflogSample `json:"nflog,omitempty"`
 	Capability   *ProtectionCapability   `json:"capability,omitempty"`
+	Intel        *ProtectionIntelStatus  `json:"intel,omitempty"`
 	ConfigRev    uint64                  `json:"config_revision,omitempty"`
 	GroupApplied map[string]uint64       `json:"group_applied,omitempty"`
 	Error        string                  `json:"error,omitempty"`
 }
 
+func hasProtectionControlChar(raw string) bool {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func NormalizeProtectionIP(raw string) (string, bool) {
+	if hasProtectionControlChar(raw) {
+		return "", false
+	}
 	ip := net.ParseIP(strings.TrimSpace(raw))
 	if ip == nil {
 		return "", false
@@ -281,6 +336,245 @@ func NormalizeProtectionIP(raw string) (string, bool) {
 		return v4.String(), true
 	}
 	return ip.String(), true
+}
+
+func NormalizeProtectionBanTarget(raw string) (string, bool) {
+	if hasProtectionControlChar(raw) {
+		return "", false
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || !p.Addr().Is6() || p.Addr().Is4In6() || p.Bits() != 64 {
+			return "", false
+		}
+		return p.Masked().String(), true
+	}
+	return NormalizeProtectionIP(s)
+}
+
+func ProtectionBanTargetForIP(raw string, ipv6Prefix64 bool) (string, bool) {
+	norm, ok := NormalizeProtectionIP(raw)
+	if !ok {
+		return "", false
+	}
+	if !ipv6Prefix64 {
+		return norm, true
+	}
+	addr, err := netip.ParseAddr(norm)
+	if err != nil || !addr.Is6() || addr.Is4In6() {
+		return norm, true
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String(), true
+}
+
+func ProtectionBanTargetNft(target string) (family, elem string, ok bool) {
+	norm, valid := NormalizeProtectionBanTarget(target)
+	if !valid {
+		return "", "", false
+	}
+	if strings.Contains(norm, "/") {
+		p, err := netip.ParsePrefix(norm)
+		if err != nil {
+			return "", "", false
+		}
+		return "v6_64", p.Masked().Addr().String(), true
+	}
+	return ProtectionIPFamily(norm), norm, true
+}
+
+func NormalizeProtectionWhitelistEntry(raw string) (string, bool) {
+	if hasProtectionControlChar(raw) {
+		return "", false
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil || p.Bits() <= 0 {
+			return "", false
+		}
+		p = p.Masked()
+		addr := p.Addr()
+		if addr.Is4In6() {
+			return "", false
+		}
+		if addr.Is4() && p.Bits() == 32 {
+			return addr.String(), true
+		}
+		if addr.Is6() && p.Bits() == 128 {
+			return addr.String(), true
+		}
+		return p.String(), true
+	}
+	return NormalizeProtectionIP(s)
+}
+
+func ProtectionWhitelistMatches(entries []string, target string) bool {
+	normTarget, ok := NormalizeProtectionBanTarget(target)
+	if !ok || len(entries) == 0 {
+		return false
+	}
+	if strings.Contains(normTarget, "/") {
+		targetPrefix, err := netip.ParsePrefix(normTarget)
+		if err != nil {
+			return false
+		}
+		targetPrefix = targetPrefix.Masked()
+		for _, item := range entries {
+			entry, valid := NormalizeProtectionWhitelistEntry(item)
+			if !valid {
+				continue
+			}
+			if entry == normTarget {
+				return true
+			}
+			if strings.Contains(entry, "/") {
+				ep, err := netip.ParsePrefix(entry)
+				if err == nil && ep.Addr().Is6() && !ep.Addr().Is4In6() && ep.Bits() <= 64 && ep.Contains(targetPrefix.Addr()) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	targetAddr, err := netip.ParseAddr(normTarget)
+	if err != nil {
+		return false
+	}
+	for _, item := range entries {
+		entry, valid := NormalizeProtectionWhitelistEntry(item)
+		if !valid {
+			continue
+		}
+		if entry == normTarget {
+			return true
+		}
+		if strings.Contains(entry, "/") {
+			ep, err := netip.ParsePrefix(entry)
+			if err == nil && ep.Addr().Is4() == targetAddr.Is4() && ep.Contains(targetAddr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateProtectionHTTPURL(raw string) (string, error) {
+	if hasProtectionControlChar(raw) {
+		return "", fmt.Errorf("URL 包含非法控制字符")
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(s, " \t") {
+		return "", fmt.Errorf("URL 不能包含空白字符")
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.TrimSpace(u.Host) == "" {
+		return "", fmt.Errorf("URL 必须是有效的 http 或 https 地址")
+	}
+	return s, nil
+}
+
+func NormalizeProtectionIntelConfig(cfg *ProtectionIntelConfig) (*ProtectionIntelConfig, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	srcURL, err := validateProtectionHTTPURL(cfg.SourceURL)
+	if err != nil {
+		return nil, fmt.Errorf("威胁情报源 URL 无效：%w", err)
+	}
+	commitURL, err := validateProtectionHTTPURL(cfg.CommitURL)
+	if err != nil {
+		return nil, fmt.Errorf("威胁情报 commit URL 无效：%w", err)
+	}
+	interval := cfg.SyncIntervalHours
+	if interval == 0 {
+		interval = DefaultProtectionIntelIntervalHours
+	}
+	if interval < 1 || interval > 168 {
+		return nil, fmt.Errorf("威胁情报同步间隔必须在 1 到 168 小时之间")
+	}
+	return &ProtectionIntelConfig{
+		Enabled:           cfg.Enabled,
+		SourceURL:         srcURL,
+		CommitURL:         commitURL,
+		SyncIntervalHours: interval,
+	}, nil
+}
+
+func NormalizeProtectionBackoffConfig(cfg *ProtectionBackoffConfig) (*ProtectionBackoffConfig, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	mult := cfg.Multiplier
+	if mult == 0 {
+		mult = DefaultProtectionBackoffMultiplier
+	}
+	if mult < 2 || mult > 10 {
+		return nil, fmt.Errorf("退避倍率必须在 2 到 10 之间")
+	}
+	maxSec := cfg.MaxDurationSec
+	if maxSec == 0 {
+		maxSec = DefaultProtectionBackoffMaxSec
+	}
+	if maxSec < 60 || maxSec > 2592000 {
+		return nil, fmt.Errorf("退避封禁上限必须在 60 到 2592000 秒之间")
+	}
+	winHours := cfg.WindowHours
+	if winHours == 0 {
+		winHours = DefaultProtectionBackoffWindowHours
+	}
+	if winHours < 1 || winHours > 720 {
+		return nil, fmt.Errorf("累犯记忆窗口必须在 1 到 720 小时之间")
+	}
+	return &ProtectionBackoffConfig{
+		Enabled:        cfg.Enabled,
+		Multiplier:     mult,
+		MaxDurationSec: maxSec,
+		WindowHours:    winHours,
+	}, nil
+}
+
+func ComputeProtectionBackoffSec(baseSec, priorCount int, cfg *ProtectionBackoffConfig) int {
+	if baseSec < 0 {
+		return ProtectionBanPermanentSec
+	}
+	baseSec = NormalizeProtectionBanSec(baseSec)
+	if cfg == nil || !cfg.Enabled || priorCount <= 0 {
+		return baseSec
+	}
+	mult := cfg.Multiplier
+	if mult < 2 {
+		mult = DefaultProtectionBackoffMultiplier
+	}
+	maxSec := cfg.MaxDurationSec
+	if maxSec <= 0 {
+		maxSec = DefaultProtectionBackoffMaxSec
+	}
+	if baseSec > maxSec {
+		maxSec = baseSec
+	}
+	cur := int64(baseSec)
+	capVal := int64(maxSec)
+	m := int64(mult)
+	for i := 0; i < priorCount; i++ {
+		if cur >= capVal || cur > capVal/m {
+			return int(capVal)
+		}
+		cur *= m
+	}
+	if cur > capVal {
+		return int(capVal)
+	}
+	return int(cur)
 }
 
 func ProtectionIPFamily(ip string) string {

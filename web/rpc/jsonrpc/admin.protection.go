@@ -19,6 +19,7 @@ func init() {
 	reg("saveProtection", adminSaveProtection, "Save service protection config")
 	reg("previewProtection", adminPreviewProtection, "Preview parsed access log fields")
 	reg("unbanProtection", adminUnbanProtection, "Unban an IP locally or in a group")
+	reg("syncProtectionIntel", adminSyncProtectionIntel, "Sync threat intelligence blocklist on a node")
 	reg("listProtectionGroups", adminListProtectionGroups, "List protection groups")
 	reg("saveProtectionGroup", adminSaveProtectionGroup, "Create or update a protection group")
 	reg("deleteProtectionGroup", adminDeleteProtectionGroup, "Delete a protection group")
@@ -325,6 +326,48 @@ func adminDeleteProtectionGroup(ctx context.Context, req *rpc.JsonRpcRequest) (a
 	actor, ip := auditActor(ctx)
 	auditlog.Event(ip, actor, "info", "audit.protection_group_delete", map[string]string{"name": group.Name})
 	return protectionGrantedView(meta, params.UUID, params.PageID, expires, grantEpoch)
+}
+
+func adminSyncProtectionIntel(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpcError) {
+	meta, rpcErr := firewallActor(ctx)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	var params struct {
+		UUID   string `json:"uuid"`
+		Grant  string `json:"grant"`
+		PageID string `json:"page_id"`
+	}
+	if err := req.BindParams(&params); err != nil {
+		return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
+	}
+	client, rpcErr := loadFirewallClient(params.UUID)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	if err := protection.EnsureApplyAllowed(client.UUID); err != nil {
+		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
+	}
+	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	result, got, err := protection.DispatchSyncIntel(client.UUID)
+	if err != nil {
+		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
+	}
+	actor, ip := auditActor(ctx)
+	auditlog.Event(ip, actor, "info", "audit.protection_save", map[string]string{"name": client.Name})
+	view, err := protection.View(client)
+	if err != nil {
+		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
+	}
+	if got && result.Status != v2.ProtectionStatusOK && result.Error != "" {
+		view["sync_error"] = result.Error
+	} else if !got {
+		view["sync_error"] = "同步已下发，等待节点返回结果"
+	}
+	return grantPayload(meta.Principal.UserUUID, meta.SessionToken, params.PageID, expires, grantEpoch, view), nil
 }
 
 func protectionGrantedView(meta *rpc.ContextMeta, uuid, pageID string, expires time.Time, epoch uint64) (any, *rpc.JsonRpcError) {

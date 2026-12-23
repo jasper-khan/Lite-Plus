@@ -51,6 +51,7 @@ func EnsureConfig(uuid string) (*models.ClientProtectionConfig, error) {
 		WhitelistJSON: "[]",
 		SourcesJSON:   "[]",
 		PoliciesJSON:  "[]",
+		ExtrasJSON:    "{}",
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
@@ -58,6 +59,12 @@ func EnsureConfig(uuid string) (*models.ClientProtectionConfig, error) {
 		return nil, err
 	}
 	return row, nil
+}
+
+type protectionExtras struct {
+	Intel        *v2.ProtectionIntelConfig   `json:"intel,omitempty"`
+	IPv6Prefix64 bool                        `json:"ipv6_prefix_64,omitempty"`
+	Backoff      *v2.ProtectionBackoffConfig `json:"backoff,omitempty"`
 }
 
 func SaveConfig(uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionConfig, error) {
@@ -72,6 +79,16 @@ func SaveConfig(uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionC
 	row.WhitelistJSON = marshalJSON(cfg.Whitelist)
 	row.SourcesJSON = marshalJSON(cfg.Sources)
 	row.PoliciesJSON = marshalJSON(cfg.Policies)
+	extras := protectionExtras{
+		Intel:        cfg.Intel,
+		IPv6Prefix64: cfg.IPv6Prefix64,
+		Backoff:      cfg.Backoff,
+	}
+	if rawExtras, err := json.Marshal(extras); err == nil {
+		row.ExtrasJSON = string(rawExtras)
+	} else {
+		row.ExtrasJSON = "{}"
+	}
 	row.DeliveryStatus = DeliveryPending
 	row.DeliveryError = ""
 	row.UpdatedAt = now
@@ -92,6 +109,14 @@ func ConfigFromRow(row *models.ClientProtectionConfig) v2.ProtectionConfig {
 	_ = json.Unmarshal([]byte(row.WhitelistJSON), &cfg.Whitelist)
 	_ = json.Unmarshal([]byte(row.SourcesJSON), &cfg.Sources)
 	_ = json.Unmarshal([]byte(row.PoliciesJSON), &cfg.Policies)
+	if strings.TrimSpace(row.ExtrasJSON) != "" {
+		var extras protectionExtras
+		if json.Unmarshal([]byte(row.ExtrasJSON), &extras) == nil {
+			cfg.Intel = extras.Intel
+			cfg.IPv6Prefix64 = extras.IPv6Prefix64
+			cfg.Backoff = extras.Backoff
+		}
+	}
 	if cfg.Sources == nil {
 		cfg.Sources = []v2.ProtectionLogSource{}
 	}
@@ -285,6 +310,9 @@ func SaveReport(uuid string, report v2.ProtectionReportParams) error {
 	}
 	if len(report.Nflog) > 0 {
 		merged.Nflog = report.Nflog
+	}
+	if report.Intel != nil {
+		merged.Intel = report.Intel
 	}
 	if report.ConfigRev > 0 {
 		merged.ConfigRev = report.ConfigRev
@@ -915,11 +943,55 @@ func LocalAutoSourceNodes(groupID, ip string) map[string]bool {
 	return out
 }
 
+func ActiveWhitelistedTargets(uuid string, whitelist []string) ([]string, error) {
+	if len(whitelist) == 0 {
+		return nil, nil
+	}
+	var rows []models.ProtectionBan
+	err := dbcore.GetDBInstance().
+		Select("ban_id", "ip").
+		Where("status = ? AND (source_node = ? OR group_id IN (SELECT group_id FROM protection_group_members WHERE client = ?))", v2.ProtectionBanActive, uuid, uuid).
+		Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]struct{}{}
+	var out []string
+	for _, row := range rows {
+		if !v2.ProtectionWhitelistMatches(whitelist, row.IP) {
+			continue
+		}
+		if _, ok := seen[row.IP]; ok {
+			continue
+		}
+		seen[row.IP] = struct{}{}
+		out = append(out, row.IP)
+	}
+	return out, nil
+}
+
 func RevokeWhitelisted(uuid string, ips []string) error {
 	if len(ips) == 0 {
 		return nil
 	}
-	return dbcore.GetDBInstance().Model(&models.ProtectionBan{}).Where("status = ? AND ip IN ? AND (source_node = ? OR group_id IN (SELECT group_id FROM protection_group_members WHERE client = ?))", v2.ProtectionBanActive, ips, uuid, uuid).Updates(map[string]any{
+	var rows []models.ProtectionBan
+	err := dbcore.GetDBInstance().
+		Select("ban_id", "ip").
+		Where("status = ? AND (source_node = ? OR group_id IN (SELECT group_id FROM protection_group_members WHERE client = ?))", v2.ProtectionBanActive, uuid, uuid).
+		Find(&rows).Error
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for _, row := range rows {
+		if v2.ProtectionWhitelistMatches(ips, row.IP) {
+			ids = append(ids, row.BanID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return dbcore.GetDBInstance().Model(&models.ProtectionBan{}).Where("ban_id IN ?", ids).Updates(map[string]any{
 		"status": v2.ProtectionBanRevoked,
 	}).Error
 }

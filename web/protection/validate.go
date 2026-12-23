@@ -12,17 +12,27 @@ func NormalizeConfig(cfg v2.ProtectionConfig) (v2.ProtectionConfig, error) {
 	var whitelist []string
 	seen := map[string]struct{}{}
 	for _, item := range cfg.Whitelist {
-		ip, ok := v2.NormalizeProtectionIP(item)
+		entry, ok := v2.NormalizeProtectionWhitelistEntry(item)
 		if !ok {
-			return cfg, fmt.Errorf("白名单包含无效 IP")
+			return cfg, fmt.Errorf("白名单包含无效 IP 或网段")
 		}
-		if _, ok := seen[ip]; ok {
+		if _, ok := seen[entry]; ok {
 			continue
 		}
-		seen[ip] = struct{}{}
-		whitelist = append(whitelist, ip)
+		seen[entry] = struct{}{}
+		whitelist = append(whitelist, entry)
 	}
 	cfg.Whitelist = whitelist
+	intel, err := v2.NormalizeProtectionIntelConfig(cfg.Intel)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Intel = intel
+	backoff, err := v2.NormalizeProtectionBackoffConfig(cfg.Backoff)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.Backoff = backoff
 	for i := range cfg.Sources {
 		src, err := normalizeSource(cfg.Sources[i])
 		if err != nil {

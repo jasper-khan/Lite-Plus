@@ -267,6 +267,80 @@ func TestEventBeforeResetTreatsOldHitsAsSuperseded(t *testing.T) {
 	}
 }
 
+func TestExtrasIntelReportAndCIDRWhitelist(t *testing.T) {
+	nodeUUID := "node-" + uuid.NewString()[:8]
+	t.Cleanup(func() { _ = DeleteClient(nodeUUID) })
+
+	if _, err := SaveConfig(nodeUUID, v2.ProtectionConfig{
+		Enabled:      true,
+		IPv6Prefix64: true,
+		Whitelist:    []string{"10.0.0.0/24", "2001:db8:a::/48"},
+		Intel: &v2.ProtectionIntelConfig{
+			Enabled:           true,
+			SourceURL:         "https://example.com/list.txt",
+			SyncIntervalHours: 12,
+		},
+		Backoff: &v2.ProtectionBackoffConfig{
+			Enabled:        true,
+			Multiplier:     3,
+			MaxDurationSec: 7200,
+			WindowHours:    48,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	row, err := GetConfig(nodeUUID)
+	if err != nil || row == nil {
+		t.Fatalf("GetConfig: %v %v", row, err)
+	}
+	cfg := ConfigFromRow(row)
+	if !cfg.IPv6Prefix64 || cfg.Intel == nil || !cfg.Intel.Enabled || cfg.Intel.SyncIntervalHours != 12 {
+		t.Fatalf("extras round-trip failed: %+v", cfg)
+	}
+	if cfg.Backoff == nil || cfg.Backoff.Multiplier != 3 || cfg.Backoff.MaxDurationSec != 7200 || cfg.Backoff.WindowHours != 48 {
+		t.Fatalf("backoff round-trip failed: %+v", cfg.Backoff)
+	}
+
+	intel := &v2.ProtectionIntelStatus{Enabled: true, Active: true, IPv4Count: 12345, SourceCommit: "deadbeef"}
+	if err := SaveReport(nodeUUID, v2.ProtectionReportParams{Intel: intel}); err != nil {
+		t.Fatal(err)
+	}
+	// A subsequent stats-only report must not erase intel metadata.
+	if err := SaveReport(nodeUUID, v2.ProtectionReportParams{SourceStats: []v2.ProtectionSourceStats{{ID: "s1", Parsed: 5}}}); err != nil {
+		t.Fatal(err)
+	}
+	row, _ = GetConfig(nodeUUID)
+	rep := ReportFromRow(row)
+	if rep == nil || rep.Intel == nil || rep.Intel.IPv4Count != 12345 || rep.Intel.SourceCommit != "deadbeef" {
+		t.Fatalf("intel status lost after stats report: %+v", rep)
+	}
+
+	db := dbcore.GetDBInstance()
+	now := time.Now().UTC()
+	for _, b := range []models.ProtectionBan{
+		{BanID: "b1-" + nodeUUID, EventID: "e1-" + nodeUUID, IP: "10.0.0.55", SourceNode: nodeUUID, ReasonType: v2.ProtectionReasonSSHAuth, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Status: v2.ProtectionBanActive},
+		{BanID: "b2-" + nodeUUID, EventID: "e2-" + nodeUUID, IP: "2001:db8:a:b::/64", SourceNode: nodeUUID, ReasonType: v2.ProtectionReasonSSHAuth, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Status: v2.ProtectionBanActive},
+		{BanID: "b3-" + nodeUUID, EventID: "e3-" + nodeUUID, IP: "198.51.100.9", SourceNode: nodeUUID, ReasonType: v2.ProtectionReasonSSHAuth, CreatedAt: now, ExpiresAt: now.Add(time.Hour), Status: v2.ProtectionBanActive},
+	} {
+		if err := db.Create(&b).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	wl := []string{"10.0.0.0/24", "2001:db8:a::/48"}
+	matched, err := ActiveWhitelistedTargets(nodeUUID, wl)
+	if err != nil || len(matched) != 2 {
+		t.Fatalf("ActiveWhitelistedTargets = %v %v", matched, err)
+	}
+	if err := RevokeWhitelisted(nodeUUID, wl); err != nil {
+		t.Fatal(err)
+	}
+	var activeCount int64
+	db.Model(&models.ProtectionBan{}).Where("source_node = ? AND status = ?", nodeUUID, v2.ProtectionBanActive).Count(&activeCount)
+	if activeCount != 1 {
+		t.Fatalf("expected 1 active ban remaining after CIDR whitelist revoke, got %d", activeCount)
+	}
+}
+
 func extractStoreFunc(src, signature string) string {
 	start := strings.Index(src, signature)
 	if start < 0 {

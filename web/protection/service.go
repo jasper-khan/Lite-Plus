@@ -71,6 +71,9 @@ func View(client models.Client) (map[string]any, error) {
 		if len(report.Nflog) > 0 {
 			out["nflog"] = report.Nflog
 		}
+		if report.Intel != nil {
+			out["intel"] = report.Intel
+		}
 	}
 	if op != nil {
 		out["upgrade"] = op
@@ -91,8 +94,9 @@ func SaveConfig(uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionC
 		return nil, err
 	}
 	normalized.Revision = row.Revision
+	matchedTargets, _ := protstore.ActiveWhitelistedTargets(uuid, normalized.Whitelist)
 	_ = protstore.RevokeWhitelisted(uuid, normalized.Whitelist)
-	unbanWhitelisted(uuid, normalized.Whitelist)
+	unbanWhitelisted(uuid, append(append([]string(nil), normalized.Whitelist...), matchedTargets...))
 	if err := DispatchApply(uuid, normalized, false); err != nil {
 		_ = protstore.MarkDelivery(uuid, protstore.DeliveryQueued, "", 0)
 		if err == errQueueFull {
@@ -218,7 +222,7 @@ func UpdateGroup(id, name string, enabled bool, memberUUIDs []string) (*models.P
 }
 
 func Unban(uuid, ip, groupID string, local bool) error {
-	norm, ok := v2.NormalizeProtectionIP(ip)
+	norm, ok := v2.NormalizeProtectionBanTarget(ip)
 	if !ok {
 		return fmt.Errorf("无效 IP")
 	}
@@ -334,7 +338,16 @@ func unbanWhitelisted(uuid string, ips []string) {
 	}
 	now := time.Now().UTC()
 	memberships, _ := protstore.ListMemberships(uuid)
-	for _, ip := range ips {
+	dispatched := map[string]struct{}{}
+	for _, raw := range ips {
+		ip, ok := v2.NormalizeProtectionBanTarget(raw)
+		if !ok {
+			continue
+		}
+		if _, dup := dispatched[ip]; dup {
+			continue
+		}
+		dispatched[ip] = struct{}{}
 		_ = DispatchUnban(uuid, v2.ProtectionUnbanParams{
 			IP:      ip,
 			Local:   true,

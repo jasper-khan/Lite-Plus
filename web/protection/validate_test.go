@@ -242,3 +242,39 @@ func TestNormalizeConfigRejectsProxyEnforce(t *testing.T) {
 		t.Fatal("proxy enforce")
 	}
 }
+
+func TestNormalizeConfigAcceptsCIDRWhitelistIntelAndBackoff(t *testing.T) {
+	cfg, err := NormalizeConfig(v2.ProtectionConfig{
+		Whitelist: []string{"10.0.0.5/24", "10.0.0.0/24", "2001:db8:1::1/128", "2001:db8:2::/48"},
+		Intel: &v2.ProtectionIntelConfig{
+			Enabled:   true,
+			SourceURL: "https://example.com/feed.txt",
+		},
+		IPv6Prefix64: true,
+		Backoff:      &v2.ProtectionBackoffConfig{Enabled: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Whitelist) != 3 || cfg.Whitelist[0] != "10.0.0.0/24" || cfg.Whitelist[1] != "2001:db8:1::1" || cfg.Whitelist[2] != "2001:db8:2::/48" {
+		t.Fatalf("unexpected whitelist: %+v", cfg.Whitelist)
+	}
+	if cfg.Intel == nil || cfg.Intel.SyncIntervalHours != v2.DefaultProtectionIntelIntervalHours {
+		t.Fatalf("unexpected intel: %+v", cfg.Intel)
+	}
+	if cfg.Backoff == nil || cfg.Backoff.Multiplier != v2.DefaultProtectionBackoffMultiplier || cfg.Backoff.MaxDurationSec != v2.DefaultProtectionBackoffMaxSec {
+		t.Fatalf("unexpected backoff: %+v", cfg.Backoff)
+	}
+	if _, err := NormalizeConfig(v2.ProtectionConfig{Whitelist: []string{"0.0.0.0/0"}}); err == nil {
+		t.Fatal("0.0.0.0/0 must be rejected")
+	}
+	if _, err := NormalizeConfig(v2.ProtectionConfig{Intel: &v2.ProtectionIntelConfig{SourceURL: "ftp://example.com/list"}}); err == nil {
+		t.Fatal("ftp URL must be rejected")
+	}
+	if _, err := NormalizeConfig(v2.ProtectionConfig{Intel: &v2.ProtectionIntelConfig{SyncIntervalHours: 999}}); err == nil {
+		t.Fatal("interval > 168 must be rejected")
+	}
+	if _, err := NormalizeConfig(v2.ProtectionConfig{Backoff: &v2.ProtectionBackoffConfig{Multiplier: 1}}); err == nil {
+		t.Fatal("multiplier < 2 must be rejected")
+	}
+}

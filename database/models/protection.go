@@ -10,6 +10,7 @@ type ClientProtectionConfig struct {
 	WhitelistJSON     string     `json:"-" gorm:"type:longtext;not null;default:'[]'"`
 	SourcesJSON       string     `json:"-" gorm:"type:longtext;not null;default:'[]'"`
 	PoliciesJSON      string     `json:"-" gorm:"type:longtext;not null;default:'[]'"`
+	ExtrasJSON        string     `json:"-" gorm:"type:longtext;not null;default:'{}'"`
 	DeliveryStatus    string     `json:"delivery_status" gorm:"type:varchar(16);not null;default:''"`
 	DeliveryError     string     `json:"delivery_error" gorm:"type:varchar(512);not null;default:''"`
 	AppliedRevision   uint64     `json:"applied_revision" gorm:"not null;default:0"`

@@ -141,7 +141,7 @@ func v2EventCoalesceKey(event v2.Event) string {
 	if event.Method == v2.MethodAgentFirewallApply || event.Method == v2.MethodAgentFirewallSnapshot || event.Method == v2.MethodAgentFirewallAdopt || event.Method == v2.MethodAgentFirewallInstall {
 		return event.Method
 	}
-	if event.Method == v2.MethodAgentProtectionApplyConfig || event.Method == v2.MethodAgentProtectionPrecheck || event.Method == v2.MethodAgentProtectionUpgrade {
+	if event.Method == v2.MethodAgentProtectionApplyConfig || event.Method == v2.MethodAgentProtectionPrecheck || event.Method == v2.MethodAgentProtectionUpgrade || event.Method == v2.MethodAgentProtectionSyncIntel {
 		return event.Method
 	}
 	if event.Method == v2.MethodAgentProtectionGroupSnapshot {

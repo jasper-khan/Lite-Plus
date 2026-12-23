@@ -94,3 +94,74 @@ func TestCheckProtectionSSHSources(t *testing.T) {
 		t.Fatal("empty HTTP bind must not cover SSH mismatch")
 	}
 }
+
+func TestProtectionNativeEnhancementHelpers(t *testing.T) {
+	if _, ok := NormalizeProtectionIP("1.2.3.4\n"); ok {
+		t.Fatal("control char must be rejected")
+	}
+	if got, ok := NormalizeProtectionBanTarget("2001:db8:1:2:abcd::/64"); !ok || got != "2001:db8:1:2::/64" {
+		t.Fatalf("ban target /64 = %q %v", got, ok)
+	}
+	if _, ok := NormalizeProtectionBanTarget("2001:db8:1::/48"); ok {
+		t.Fatal("non-/64 prefix must be rejected")
+	}
+	if _, ok := NormalizeProtectionBanTarget("192.0.2.0/24"); ok {
+		t.Fatal("IPv4 CIDR ban target must be rejected")
+	}
+	if got, ok := ProtectionBanTargetForIP("2001:db8:1:2::99", true); !ok || got != "2001:db8:1:2::/64" {
+		t.Fatalf("prefix64 = %q %v", got, ok)
+	}
+	if got, ok := ProtectionBanTargetForIP("::ffff:192.0.2.5", true); !ok || got != "192.0.2.5" {
+		t.Fatalf("v4-mapped = %q %v", got, ok)
+	}
+	fam, elem, ok := ProtectionBanTargetNft("2001:db8:1:2::/64")
+	if !ok || fam != "v6_64" || elem != "2001:db8:1:2::" {
+		t.Fatalf("nft target = %q %q %v", fam, elem, ok)
+	}
+	if got, ok := NormalizeProtectionWhitelistEntry("10.0.0.5/24"); !ok || got != "10.0.0.0/24" {
+		t.Fatalf("whitelist cidr = %q %v", got, ok)
+	}
+	if got, ok := NormalizeProtectionWhitelistEntry("192.0.2.9/32"); !ok || got != "192.0.2.9" {
+		t.Fatalf("whitelist /32 collapse = %q %v", got, ok)
+	}
+	if _, ok := NormalizeProtectionWhitelistEntry("0.0.0.0/0"); ok {
+		t.Fatal("0.0.0.0/0 must be rejected")
+	}
+	if _, ok := NormalizeProtectionWhitelistEntry("::/0"); ok {
+		t.Fatal("::/0 must be rejected")
+	}
+	if _, ok := NormalizeProtectionWhitelistEntry("10.0.0.0/24\r"); ok {
+		t.Fatal("control char in whitelist must be rejected")
+	}
+	wl := []string{"10.0.0.0/24", "2001:db8:1::/48", "198.51.100.7"}
+	if !ProtectionWhitelistMatches(wl, "10.0.0.42") || ProtectionWhitelistMatches(wl, "10.0.1.42") {
+		t.Fatal("v4 cidr match")
+	}
+	if !ProtectionWhitelistMatches(wl, "2001:db8:1:2::/64") || ProtectionWhitelistMatches(wl, "2001:db8:2:2::/64") {
+		t.Fatal("v6 /64 cidr match")
+	}
+	if !ProtectionWhitelistMatches(wl, "198.51.100.7") {
+		t.Fatal("exact ip match")
+	}
+	intel, err := NormalizeProtectionIntelConfig(&ProtectionIntelConfig{Enabled: true})
+	if err != nil || intel.SyncIntervalHours != DefaultProtectionIntelIntervalHours {
+		t.Fatalf("intel normalize = %+v %v", intel, err)
+	}
+	if _, err := NormalizeProtectionIntelConfig(&ProtectionIntelConfig{SourceURL: "file:///etc/passwd"}); err == nil {
+		t.Fatal("non-http intel URL must fail")
+	}
+	backoff, err := NormalizeProtectionBackoffConfig(&ProtectionBackoffConfig{Enabled: true})
+	if err != nil || backoff.Multiplier != 2 || backoff.MaxDurationSec != 86400 || backoff.WindowHours != 24 {
+		t.Fatalf("backoff normalize = %+v %v", backoff, err)
+	}
+	if ComputeProtectionBackoffSec(600, 0, backoff) != 600 ||
+		ComputeProtectionBackoffSec(600, 1, backoff) != 1200 ||
+		ComputeProtectionBackoffSec(600, 2, backoff) != 2400 ||
+		ComputeProtectionBackoffSec(600, 20, backoff) != 86400 ||
+		ComputeProtectionBackoffSec(-1, 5, backoff) != -1 {
+		t.Fatal("backoff progression mismatch")
+	}
+	if ComputeProtectionBackoffSec(100000, 2, backoff) != 100000 {
+		t.Fatal("baseSec > maxSec should clamp to baseSec")
+	}
+}
