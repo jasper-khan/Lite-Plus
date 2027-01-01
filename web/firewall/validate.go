@@ -407,6 +407,10 @@ func normalizeSource(raw, stack string) (string, error) {
 	parts := strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
 	})
+	if len(parts) == 0 {
+		// Separator-only input must not silently become an unsourced allow.
+		return "", fmt.Errorf("%w: source", ErrInvalidRule)
+	}
 	if len(parts) > MaxRuleSources {
 		return "", ErrTooManyRuleSources
 	}
@@ -427,6 +431,7 @@ func normalizeSource(raw, stack string) (string, error) {
 		seen[one] = struct{}{}
 		out = append(out, one)
 	}
+	sort.Strings(out)
 	return strings.Join(out, ","), nil
 }
 
@@ -459,6 +464,11 @@ func normalizeOneSource(raw, stack string) (string, error) {
 }
 
 func matchStackAddr(addr netip.Addr, stack string) error {
+	if addr.Is4In6() {
+		// IPv4-mapped IPv6 must not pass as either stack: the agent's
+		// net.ParseIP treats it as IPv4 and would drop the whole rule.
+		return ErrStackSource
+	}
 	if stack == v2.FirewallStackV4 && addr.Is4() {
 		return nil
 	}

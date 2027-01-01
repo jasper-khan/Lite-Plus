@@ -116,8 +116,8 @@ func TestNormalizeRuleSourceList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rule.Source != "203.0.113.7/32,198.51.100.0/24" {
-		t.Fatalf("source list must split, trim and dedupe: %q", rule.Source)
+	if rule.Source != "198.51.100.0/24,203.0.113.7/32" {
+		t.Fatalf("source list must split, trim, dedupe and sort: %q", rule.Source)
 	}
 	any, err := NormalizeRule(v2.FirewallRule{
 		Action:   "allow",
@@ -151,6 +151,33 @@ func TestNormalizeRuleSourceList(t *testing.T) {
 	})
 	if !errors.Is(err, ErrTooManyRuleSources) {
 		t.Fatalf("oversized source list must fail with ErrTooManyRuleSources, got %v", err)
+	}
+	_, err = NormalizeRule(v2.FirewallRule{
+		Action:   "allow",
+		Protocol: "tcp",
+		Port:     "443",
+		Source:   ", ; ,",
+		Stack:    "v4",
+	})
+	if !errors.Is(err, ErrInvalidRule) {
+		t.Fatalf("separator-only source must fail with ErrInvalidRule, got %v", err)
+	}
+	_, err = NormalizeRule(v2.FirewallRule{
+		Action:   "allow",
+		Protocol: "tcp",
+		Port:     "443",
+		Source:   "2001:db8::1,::ffff:203.0.113.7",
+		Stack:    "v6",
+	})
+	if !errors.Is(err, ErrStackSource) {
+		t.Fatalf("IPv4-mapped source entry must fail with ErrStackSource, got %v", err)
+	}
+	_, err = NormalizeIntent(v2.FirewallIntent{Rules: []v2.FirewallRule{
+		{Enabled: true, Action: "allow", Protocol: "tcp", Port: "443", Source: "203.0.113.7,198.51.100.9", Stack: "v4"},
+		{Enabled: true, Action: "allow", Protocol: "tcp", Port: "443", Source: "198.51.100.9,203.0.113.7", Stack: "v4"},
+	}})
+	if !errors.Is(err, ErrDuplicateRule) {
+		t.Fatalf("reordered source list must be recognised as a duplicate, got %v", err)
 	}
 }
 
