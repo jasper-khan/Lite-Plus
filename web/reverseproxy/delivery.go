@@ -76,28 +76,37 @@ func CompleteResult(uuid string, result v2.ReverseProxyResultParams) {
 	}
 	switch result.Kind {
 	case v2.ReverseProxyKindApply:
-		if len(result.SiteStatuses) > 0 || result.Status == v2.ReverseProxyStatusOK {
-			_ = rpstore.SaveSiteStatuses(uuid, result.SiteStatuses)
-		}
-		status := rpstore.DeliveryApplied
-		applied := result.Revision
-		if result.Status != v2.ReverseProxyStatusOK {
-			applied = 0
-			status = rpstore.DeliveryFailed
-			if result.Status == v2.ReverseProxyStatusUnsupported {
-				status = rpstore.DeliveryUnsupported
+		// 07: a late receipt for an older revision must not overwrite the
+		// delivery state of the current one.
+		if row, rerr := rpstore.GetConfig(uuid); rerr == nil && row != nil && row.Revision == result.Revision {
+			if len(result.SiteStatuses) > 0 {
+				_ = rpstore.SaveSiteStatuses(uuid, result.SiteStatuses)
 			}
-		}
-		_ = rpstore.MarkDelivery(uuid, status, result.Error, applied)
-	case v2.ReverseProxyKindCertReload:
-		if len(result.SiteStatuses) > 0 || result.Status == v2.ReverseProxyStatusOK {
-			_ = rpstore.SaveSiteStatuses(uuid, result.SiteStatuses)
-		}
-		if row, err := rpstore.GetConfig(uuid); err == nil && row != nil {
+			status := rpstore.DeliveryApplied
+			applied := result.Revision
 			if result.Status != v2.ReverseProxyStatusOK {
-				_ = rpstore.MarkDelivery(uuid, row.DeliveryStatus, result.Error, 0)
-			} else if row.DeliveryStatus == rpstore.DeliveryApplied {
-				_ = rpstore.MarkDelivery(uuid, row.DeliveryStatus, "", 0)
+				applied = 0
+				status = rpstore.DeliveryFailed
+				if result.Status == v2.ReverseProxyStatusUnsupported {
+					status = rpstore.DeliveryUnsupported
+				}
+			}
+			_ = rpstore.MarkDelivery(uuid, status, result.Error, applied)
+		}
+	case v2.ReverseProxyKindCertReload:
+		if row, err := rpstore.GetConfig(uuid); err == nil && row != nil {
+			if row.Revision == result.Revision {
+				if len(result.SiteStatuses) > 0 {
+					_ = rpstore.SaveSiteStatuses(uuid, result.SiteStatuses)
+				}
+				if result.Status != v2.ReverseProxyStatusOK {
+					// 04: keep the last applied revision but mark the
+					// delivery failed so the UI shows it and the periodic
+					// push retries the apply (which re-renders and reloads).
+					_ = rpstore.MarkDelivery(uuid, rpstore.DeliveryFailed, result.Error, row.AppliedRevision)
+				} else if row.DeliveryStatus == rpstore.DeliveryApplied {
+					_ = rpstore.MarkDelivery(uuid, row.DeliveryStatus, "", 0)
+				}
 			}
 		}
 	}

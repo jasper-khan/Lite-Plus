@@ -85,6 +85,13 @@ func View(client models.Client) (map[string]any, error) {
 			"enabled": g.Enabled,
 		})
 	}
+	protView := map[string]any{"enabled": false, "runtime_enabled": false, "delivery_status": ""}
+	if protRow, perr := protstore.GetConfig(client.UUID); perr == nil && protRow != nil {
+		pcfg := protstore.ConfigFromRow(protRow)
+		protView["enabled"] = pcfg.Enabled
+		protView["runtime_enabled"] = pcfg.RuntimeEnabled
+		protView["delivery_status"] = protRow.DeliveryStatus
+	}
 	return map[string]any{
 		"uuid":                  client.UUID,
 		"name":                  client.Name,
@@ -102,6 +109,7 @@ func View(client models.Client) (map[string]any, error) {
 		"root_certs":            rootViews,
 		"node_certs":            certViews,
 		"protection_groups":     groupViews,
+		"protection":            protView,
 	}, nil
 }
 
@@ -115,8 +123,20 @@ func SaveConfig(uuid string, cfg v2.ReverseProxyConfig) (*models.ClientReversePr
 	if err != nil {
 		return nil, err
 	}
+	// 03: validate the protection linkage before anything persists, so a
+	// rejected save (e.g. a manual policy referencing a managed source)
+	// leaves sites, protection config and the retry queue untouched.
+	protNext, protDirty, err := computeProtectionLinkage(uuid, normalized)
+	if err != nil {
+		return nil, err
+	}
 	st := nmstore.New(dbcore.GetDBInstance())
 	if err := orchestrateCerts(st, uuid, &normalized); err != nil {
+		return nil, err
+	}
+	// 04: sites sharing one file key with different cert bindings would
+	// overwrite each other's files on the node.
+	if err := validateSiteCertKeys(normalized); err != nil {
 		return nil, err
 	}
 	row, err := rpstore.SaveConfig(uuid, normalized)
@@ -124,8 +144,10 @@ func SaveConfig(uuid string, cfg v2.ReverseProxyConfig) (*models.ClientReversePr
 		return nil, err
 	}
 	normalized.Revision = row.Revision
-	if err := syncProtectionLinkage(uuid, normalized); err != nil {
-		return row, err
+	if protDirty {
+		if _, err := protection.SaveConfig(uuid, protNext); err != nil {
+			return row, fmt.Errorf("服务防护联动保存失败：%w", err)
+		}
 	}
 	online := agent_runtime.IsAgentOnline(uuid)
 	if err := DispatchApply(uuid, normalized, online); err != nil {
@@ -261,12 +283,20 @@ func orchestrateCerts(st *nmstore.Store, nodeUUID string, cfg *v2.ReverseProxyCo
 					break
 				}
 			}
-			if target != nil {
-				unexpired := target.NotAfter == nil || target.NotAfter.After(now)
-				if strings.EqualFold(target.Status, nmmodels.CertIssued) && unexpired {
-					site.CertID = target.ID
-					site.CertKey = cert.FileKey(target.Domain)
-					continue
+		if target != nil {
+			unexpired := target.NotAfter == nil || target.NotAfter.After(now)
+			if strings.EqualFold(target.Status, nmmodels.CertIssued) && unexpired {
+				// 04: an RP site in issue mode promises auto renewal; a
+				// matching existing cert must not silently stay opt-out.
+				if !target.AutoRenew {
+					target.AutoRenew = true
+					if err := st.UpsertCert(target); err != nil {
+						return err
+					}
+				}
+				site.CertID = target.ID
+				site.CertKey = cert.FileKey(target.Domain)
+				continue
 				}
 				if strings.EqualFold(target.Status, nmmodels.CertPending) {
 					site.CertID = target.ID
@@ -293,10 +323,10 @@ func orchestrateCerts(st *nmstore.Store, nodeUUID string, cfg *v2.ReverseProxyCo
 	return nil
 }
 
-func syncProtectionLinkage(uuid string, cfg v2.ReverseProxyConfig) error {
+func computeProtectionLinkage(uuid string, cfg v2.ReverseProxyConfig) (v2.ProtectionConfig, bool, error) {
 	protRow, err := protstore.GetConfig(uuid)
 	if err != nil {
-		return err
+		return v2.ProtectionConfig{}, false, err
 	}
 	protCfg := protstore.ConfigFromRow(protRow)
 	hadManaged := false
@@ -336,6 +366,13 @@ func syncProtectionLinkage(uuid string, cfg v2.ReverseProxyConfig) error {
 			continue
 		}
 		wantManaged = true
+		// 05: a group the node has not joined would be silently dropped on
+		// the next group hit; join it instead so display matches reality.
+		if gid := strings.TrimSpace(site.ProtectionGroupID); gid != "" {
+			if err := ensureGroupMembership(gid, uuid); err != nil {
+				return v2.ProtectionConfig{}, false, err
+			}
+		}
 		siteActive := cfg.Enabled && site.Enabled
 		if siteActive {
 			wantEnabled = true
@@ -390,7 +427,7 @@ func syncProtectionLinkage(uuid string, cfg v2.ReverseProxyConfig) error {
 	}
 
 	if !hadManaged && !wantManaged {
-		return nil
+		return protCfg, false, nil
 	}
 	nextEnabled := protCfg.Enabled
 	if wantEnabled && !nextEnabled {
@@ -399,13 +436,101 @@ func syncProtectionLinkage(uuid string, cfg v2.ReverseProxyConfig) error {
 	if nextEnabled == protCfg.Enabled &&
 		reflect.DeepEqual(protCfg.Sources, nextSources) &&
 		reflect.DeepEqual(protCfg.Policies, nextPolicies) {
-		return nil
+		return protCfg, false, nil
 	}
 	protCfg.Enabled = nextEnabled
 	protCfg.Sources = nextSources
 	protCfg.Policies = nextPolicies
-	_, err = protection.SaveConfig(uuid, protCfg)
-	return err
+	if _, err := protection.NormalizeConfig(protCfg); err != nil {
+		return v2.ProtectionConfig{}, false, fmt.Errorf("服务防护联动校验失败：%w", err)
+	}
+	return protCfg, true, nil
+}
+
+func ensureGroupMembership(groupID, uuid string) error {
+	if protstore.IsMember(groupID, uuid) {
+		return nil
+	}
+	group, err := protstore.GetGroup(groupID)
+	if err != nil {
+		return err
+	}
+	if group == nil {
+		return fmt.Errorf("联动组不存在：%s", groupID)
+	}
+	members, err := protstore.ListMembers(groupID)
+	if err != nil {
+		return err
+	}
+	uuids := make([]string, 0, len(members)+1)
+	for _, member := range members {
+		uuids = append(uuids, member.Client)
+	}
+	uuids = append(uuids, uuid)
+	return protstore.ReplaceMembers(groupID, uuids)
+}
+
+// validateSiteCertKeys rejects two enabled sites resolving to the same file
+// key with different cert bindings (e.g. a single-domain cert and a same-root
+// wildcard both keyed "example.com"): they would overwrite each other.
+func validateSiteCertKeys(cfg v2.ReverseProxyConfig) error {
+	type binding struct {
+		certID string
+		domain string
+	}
+	seen := make(map[string]binding, len(cfg.Sites))
+	for _, site := range cfg.Sites {
+		if !site.Enabled || site.CertKey == "" {
+			continue
+		}
+		b := binding{certID: site.CertID, domain: site.Domain}
+		if prev, ok := seen[site.CertKey]; ok {
+			if prev.certID != b.certID {
+				return fmt.Errorf("站点 %s 与 %s 共用证书文件 %s 但绑定了不同的证书，请为它们选择同一张证书", prev.domain, b.domain, site.CertKey)
+			}
+			continue
+		}
+		seen[site.CertKey] = b
+	}
+	return nil
+}
+
+// MergeUserProtectionConfig guards the protection save path: managed
+// reverse-proxy sources and policies are owned by the reverse-proxy flow, so
+// a stale protection page can never drop or overwrite them.
+func MergeUserProtectionConfig(uuid string, cfg v2.ProtectionConfig) (v2.ProtectionConfig, error) {
+	row, err := protstore.GetConfig(uuid)
+	if err != nil {
+		return cfg, err
+	}
+	current := protstore.ConfigFromRow(row)
+	userSources := make([]v2.ProtectionLogSource, 0, len(cfg.Sources))
+	for _, src := range cfg.Sources {
+		if strings.HasPrefix(src.ID, managedSourcePrefix) {
+			continue
+		}
+		userSources = append(userSources, src)
+	}
+	userPolicies := make([]v2.ProtectionPolicy, 0, len(cfg.Policies))
+	for _, pol := range cfg.Policies {
+		if strings.HasPrefix(pol.ID, managedPolicyPrefix) {
+			continue
+		}
+		userPolicies = append(userPolicies, pol)
+	}
+	for _, src := range current.Sources {
+		if strings.HasPrefix(src.ID, managedSourcePrefix) {
+			userSources = append(userSources, src)
+		}
+	}
+	for _, pol := range current.Policies {
+		if strings.HasPrefix(pol.ID, managedPolicyPrefix) {
+			userPolicies = append(userPolicies, pol)
+		}
+	}
+	cfg.Sources = userSources
+	cfg.Policies = userPolicies
+	return cfg, nil
 }
 
 func clientLooksLinux(client models.Client, cap *v2.ReverseProxyCapability) bool {

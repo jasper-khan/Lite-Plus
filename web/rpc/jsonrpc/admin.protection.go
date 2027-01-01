@@ -10,6 +10,7 @@ import (
 	"github.com/nuomiiiii/lite/pkg/rpc"
 	v2 "github.com/nuomiiiii/lite/protocol/v2"
 	"github.com/nuomiiiii/lite/web/protection"
+	"github.com/nuomiiiii/lite/web/reverseproxy"
 )
 
 func init() {
@@ -139,6 +140,14 @@ func adminSaveProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rp
 	if err := protection.EnsureApplyAllowed(client.UUID); err != nil {
 		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
 	}
+	// 06: managed reverse-proxy sources and policies are owned by the
+	// reverse-proxy flow; a stale protection page must not be able to drop
+	// or overwrite them.
+	merged, err := reverseproxy.MergeUserProtectionConfig(client.UUID, params.Config)
+	if err != nil {
+		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
+	}
+	params.Config = merged
 	if _, err := protection.NormalizeConfig(params.Config); err != nil {
 		return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
 	}
