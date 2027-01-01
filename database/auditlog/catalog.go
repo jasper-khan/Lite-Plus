@@ -194,6 +194,7 @@ var phrases = map[string][4]string{
 	"audit.firewall_save":                {"保存了服务器「{{name}}」的防火墙规则", "Saved firewall rules for {{name}}", "サーバー「{{name}}」のファイアウォール規則を保存しました", "已儲存伺服器「{{name}}」的防火牆規則"},
 	"audit.protection_group":             {"保存了服务防护联动组「{{name}}」", "Saved service protection group {{name}}", "サービス防護グループ「{{name}}」を保存しました", "已儲存服務防護連動組「{{name}}」"},
 	"audit.protection_group_delete":      {"删除了服务防护联动组「{{name}}」", "Deleted service protection group {{name}}", "サービス防護グループ「{{name}}」を削除しました", "已刪除服務防護連動組「{{name}}」"},
+	"audit.protection_intel_sync":        {"同步了服务器「{{name}}」的威胁情报黑名单", "Synced threat intelligence blocklist for {{name}}", "サーバー「{{name}}」の脅威情報ブロックリストを同期しました", "已同步伺服器「{{name}}」的威脅情資黑名單"},
 	"audit.protection_save":              {"保存了服务器「{{name}}」的服务防护策略", "Saved service protection policy for {{name}}", "サーバー「{{name}}」のサービス防護ポリシーを保存しました", "已儲存伺服器「{{name}}」的服務防護策略"},
 	"audit.protection_unban":             {"解除了服务器「{{name}}」的服务防护封禁", "Unbanned a service protection IP on {{name}}", "サーバー「{{name}}」のサービス防護ブロックを解除しました", "已解除伺服器「{{name}}」的服務防護封鎖"},
 	"audit.protection_upgrade":           {"在服务器「{{name}}」上升级并启用了 nftables 防护", "Upgraded and enabled nftables protection on {{name}}", "サーバー「{{name}}」で nftables 防護を有効化しました", "已在伺服器「{{name}}」升級並啟用 nftables 防護"},

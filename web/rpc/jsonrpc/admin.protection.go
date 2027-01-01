@@ -357,15 +357,19 @@ func adminSyncProtectionIntel(ctx context.Context, req *rpc.JsonRpcRequest) (any
 		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
 	}
 	actor, ip := auditActor(ctx)
-	auditlog.Event(ip, actor, "info", "audit.protection_save", map[string]string{"name": client.Name})
+	auditlog.Event(ip, actor, "info", "audit.protection_intel_sync", map[string]string{"name": client.Name})
 	view, err := protection.View(client)
 	if err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
 	}
-	if got && result.Status != v2.ProtectionStatusOK && result.Error != "" {
-		view["sync_error"] = result.Error
+	if got && result.Status != v2.ProtectionStatusOK {
+		if result.Error != "" {
+			view["sync_error"] = result.Error
+		} else {
+			view["sync_error"] = "威胁情报同步失败"
+		}
 	} else if !got {
-		view["sync_error"] = "同步已下发，等待节点返回结果"
+		view["sync_pending"] = true
 	}
 	return grantPayload(meta.Principal.UserUUID, meta.SessionToken, params.PageID, expires, grantEpoch, view), nil
 }

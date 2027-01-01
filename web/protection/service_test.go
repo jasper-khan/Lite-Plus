@@ -112,3 +112,48 @@ func TestSaveCIDRWhitelistWith128LocalBansQueuesApplyConfig(t *testing.T) {
 		t.Fatalf("expected exactly 1 applyConfig event without unban flood, got %d events", len(events))
 	}
 }
+
+func TestHitEligibleForFanoutHonorsCIDRWhitelist(t *testing.T) {
+	node := "node-fanout-" + uuid.NewString()[:8]
+	groupID := "grp-fanout-" + uuid.NewString()[:8]
+	db := dbcore.GetDBInstance()
+	if err := db.Create(&models.Client{
+		UUID:                     node,
+		Token:                    "tok-" + node,
+		Name:                     node,
+		RemoteProtocol:           2,
+		ServiceProtection:        true,
+		ServiceProtectionVersion: v2.ServiceProtectionVersion,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Where("uuid = ?", node).Delete(&models.Client{})
+		_ = protstore.DeleteGroup(groupID)
+	})
+	pol := v2.ProtectionPolicy{
+		ID:      "p1",
+		Enabled: true,
+		Mode:    v2.ProtectionModeEnforce,
+		GroupID: groupID,
+	}
+	cfg := v2.ProtectionConfig{
+		Revision:  3,
+		Enabled:   true,
+		Whitelist: []string{"10.0.0.0/24", "2001:db8:1::/48"},
+		Policies:  []v2.ProtectionPolicy{pol},
+	}
+	created := time.Now().UTC().Format(time.RFC3339Nano)
+	report := v2.ProtectionReportParams{ConfigRev: 0}
+	for _, blocked := range []string{"10.0.0.5", "2001:db8:1:2::/64"} {
+		hit := v2.ProtectionBanReason{IP: blocked, GroupID: groupID, PolicyID: pol.ID, CreatedAt: created}
+		if hitEligibleForFanout(node, hit, cfg, &pol, blocked, report) {
+			t.Fatalf("expected %q suppressed by CIDR whitelist even with ConfigRev=0", blocked)
+		}
+	}
+	allowed := "198.51.100.9"
+	hit := v2.ProtectionBanReason{IP: allowed, GroupID: groupID, PolicyID: pol.ID, CreatedAt: created}
+	if !hitEligibleForFanout(node, hit, cfg, &pol, allowed, report) {
+		t.Fatalf("expected non-whitelisted %q eligible for fanout", allowed)
+	}
+}

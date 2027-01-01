@@ -150,6 +150,12 @@ func TestProtectionNativeEnhancementHelpers(t *testing.T) {
 	if _, err := NormalizeProtectionIntelConfig(&ProtectionIntelConfig{SourceURL: "file:///etc/passwd"}); err == nil {
 		t.Fatal("non-http intel URL must fail")
 	}
+	if _, err := NormalizeProtectionIntelConfig(&ProtectionIntelConfig{SourceURL: "https://example.com/{commit}/list.txt"}); err == nil {
+		t.Fatal("{commit} placeholder without commit_url must fail")
+	}
+	if _, err := NormalizeProtectionIntelConfig(&ProtectionIntelConfig{SourceURL: "https://example.com/{commit}/list.txt", CommitURL: "https://api.example.com/commits"}); err != nil {
+		t.Fatalf("{commit} placeholder with commit_url must pass: %v", err)
+	}
 	backoff, err := NormalizeProtectionBackoffConfig(&ProtectionBackoffConfig{Enabled: true})
 	if err != nil || backoff.Multiplier != 2 || backoff.MaxDurationSec != 86400 || backoff.WindowHours != 24 {
 		t.Fatalf("backoff normalize = %+v %v", backoff, err)

@@ -495,6 +495,9 @@ func NormalizeProtectionIntelConfig(cfg *ProtectionIntelConfig) (*ProtectionInte
 	if err != nil {
 		return nil, fmt.Errorf("威胁情报 commit URL 无效：%w", err)
 	}
+	if strings.Contains(srcURL, "{commit}") && commitURL == "" {
+		return nil, fmt.Errorf("威胁情报源 URL 包含 {commit} 占位符时必须提供 commit URL")
+	}
 	interval := cfg.SyncIntervalHours
 	if interval == 0 {
 		interval = DefaultProtectionIntelIntervalHours

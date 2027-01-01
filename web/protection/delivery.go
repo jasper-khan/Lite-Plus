@@ -21,7 +21,7 @@ const (
 	upgradeWait    = 4 * time.Minute
 	applyWait      = 60 * time.Second
 	previewWait    = 20 * time.Second
-	syncIntelWait  = 90 * time.Second
+	syncIntelWait  = 120 * time.Second
 	applyRetrySkew = 10 * time.Second
 )
 
@@ -575,10 +575,8 @@ func hitEligibleForFanout(uuid string, hit v2.ProtectionBanReason, cfg v2.Protec
 	if policy.GroupID != hit.GroupID {
 		return false
 	}
-	for _, item := range cfg.Whitelist {
-		if item == ip {
-			return false
-		}
+	if v2.ProtectionWhitelistMatches(cfg.Whitelist, ip) {
+		return false
 	}
 	client, err := clients.GetClientByUUID(uuid)
 	if err != nil || !NodeSupports(client) {
