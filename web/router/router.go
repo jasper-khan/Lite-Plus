@@ -183,6 +183,10 @@ func registerAdminRoutes(r *gin.Engine) {
 	g.GET("/protection-groups", jsonRpc.Bind("admin:listProtectionGroups"))
 	g.POST("/protection-groups", jsonRpc.Bind("admin:saveProtectionGroup"))
 	g.DELETE("/protection-groups/:id", jsonRpc.Bind("admin:deleteProtectionGroup", jsonRpc.WithPath("id")))
+	g.GET("/reverse-proxy/:uuid", jsonRpc.Bind("admin:getReverseProxy", jsonRpc.WithPath("uuid")))
+	g.PUT("/reverse-proxy/:uuid", jsonRpc.Bind("admin:saveReverseProxy", jsonRpc.WithPath("uuid")))
+	g.POST("/reverse-proxy/:uuid/precheck", jsonRpc.Bind("admin:precheckReverseProxy", jsonRpc.WithPath("uuid")))
+	g.POST("/reverse-proxy/:uuid/install", jsonRpc.Bind("admin:installReverseProxy", jsonRpc.WithPath("uuid")))
 
 	// settings
 	settings := g.Group("/settings")

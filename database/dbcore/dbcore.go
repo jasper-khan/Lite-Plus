@@ -1231,6 +1231,7 @@ func doInitialize() error {
 		&models.ProtectionBan{},
 		&models.ProtectionRevoke{},
 		&models.ProtectionUpgradeOp{},
+		&models.ClientReverseProxyConfig{},
 	); err != nil {
 		return fmt.Errorf("failed to create firewall and protection tables: %w", err)
 	}
@@ -1329,6 +1330,7 @@ func cleanupOrphanedClientData(db *gorm.DB) error {
 			"protection group members":        &models.ProtectionGroupMember{},
 			"protection group leaves":         &models.ProtectionGroupLeave{},
 			"protection upgrade ops":          &models.ProtectionUpgradeOp{},
+			"reverse proxy configs":           &models.ClientReverseProxyConfig{},
 		} {
 			if !tx.Migrator().HasTable(model) {
 				continue

@@ -51,6 +51,7 @@ import (
 	installweb "github.com/nuomiiiii/lite/web/install"
 	"github.com/nuomiiiii/lite/web/oauth"
 	"github.com/nuomiiiii/lite/web/protection"
+	"github.com/nuomiiiii/lite/web/reverseproxy"
 	frontendpublic "github.com/nuomiiiii/lite/web/public"
 	"github.com/nuomiiiii/lite/web/remotectl"
 	"github.com/nuomiiiii/lite/web/router"
@@ -567,6 +568,7 @@ func (a *App) StartBackground() error {
 				_ = control.PushPending(st, "")
 				firewall.PushPending("")
 				protection.PushPending("")
+				reverseproxy.PushPending("")
 			}
 		}
 	}()

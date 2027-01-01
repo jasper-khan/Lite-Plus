@@ -198,6 +198,8 @@ var phrases = map[string][4]string{
 	"audit.protection_save":              {"保存了服务器「{{name}}」的服务防护策略", "Saved service protection policy for {{name}}", "サーバー「{{name}}」のサービス防護ポリシーを保存しました", "已儲存伺服器「{{name}}」的服務防護策略"},
 	"audit.protection_unban":             {"解除了服务器「{{name}}」的服务防护封禁", "Unbanned a service protection IP on {{name}}", "サーバー「{{name}}」のサービス防護ブロックを解除しました", "已解除伺服器「{{name}}」的服務防護封鎖"},
 	"audit.protection_upgrade":           {"在服务器「{{name}}」上升级并启用了 nftables 防护", "Upgraded and enabled nftables protection on {{name}}", "サーバー「{{name}}」で nftables 防護を有効化しました", "已在伺服器「{{name}}」升級並啟用 nftables 防護"},
+	"audit.reverse_proxy_install":        {"在服务器「{{name}}」上准备了反向代理引擎 {{engine}}", "Prepared reverse proxy engine {{engine}} on {{name}}", "サーバー「{{name}}」でリバースプロキシエンジン {{engine}} を準備しました", "已在伺服器「{{name}}」備妥反向代理引擎 {{engine}}"},
+	"audit.reverse_proxy_save":           {"保存了服务器「{{name}}」的反向代理配置", "Saved reverse proxy configuration for {{name}}", "サーバー「{{name}}」のリバースプロキシ設定を保存しました", "已儲存伺服器「{{name}}」的反向代理設定"},
 	"audit.https_reuse_root":             {"内置 HTTPS 复用了根域名证书", "Built-in HTTPS reused the root domain certificate", "内蔵 HTTPS がルート証明書を再利用しました", "內建 HTTPS 已複用根網域憑證"},
 	"audit.scheduled_exec_delete":        {"删除了定时任务「{{name}}」", "Deleted the scheduled task \"{{name}}\"", "定時タスク「{{name}}」を削除しました", "已移除排程作業「{{name}}」"},
 	"audit.scheduled_exec_run":           {"执行了定时任务「{{name}}」，任务 {{id}}", "Ran the scheduled task \"{{name}}\", task {{id}}", "定時タスク「{{name}}」を実行しました。タスク {{id}}", "已執行排程作業「{{name}}」，編號：{{id}}"},

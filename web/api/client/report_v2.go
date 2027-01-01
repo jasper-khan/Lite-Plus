@@ -26,6 +26,7 @@ import (
 	"github.com/nuomiiiii/lite/web/connection"
 	"github.com/nuomiiiii/lite/web/firewall"
 	"github.com/nuomiiiii/lite/web/protection"
+	"github.com/nuomiiiii/lite/web/reverseproxy"
 )
 
 func readMaybeCompressedBody(r *http.Request) ([]byte, error) {
@@ -235,6 +236,13 @@ func handleV2RPCWithPresence(uuid string, req v2.Request, allowWait, markPresenc
 		}
 		protection.CompleteReport(uuid, params)
 		return v2.Success(req.ID, gin.H{"status": "success"})
+	case v2.MethodAgentReverseProxyResult:
+		var params v2.ReverseProxyResultParams
+		if err := bindV2Params(req.Params, &params); err != nil {
+			return v2.Error(req.ID, -32602, "invalid reverse proxy result", err.Error())
+		}
+		reverseproxy.CompleteResult(uuid, params)
+		return v2.Success(req.ID, gin.H{"status": "success"})
 	case v2.MethodAgentPull:
 		var params v2.PullParams
 		if err := bindV2Params(req.Params, &params); err != nil {
@@ -248,6 +256,7 @@ func handleV2RPCWithPresence(uuid string, req v2.Request, allowWait, markPresenc
 		go func() {
 			_ = control.PushPending(store.New(dbcore.GetDBInstance()), uuid)
 			firewall.PushPending(uuid)
+			reverseproxy.PushPending(uuid)
 		}()
 		timeout := 0 * time.Second
 		if allowWait {
@@ -323,6 +332,7 @@ func WebSocketV2RPC(c *gin.Context) {
 	}()
 	firewall.SyncOnConnect(uuid)
 	protection.SyncOnConnect(uuid)
+	reverseproxy.SyncOnConnect(uuid)
 	if !pushQueuedV2Events(conn, uuid) {
 		return
 	}

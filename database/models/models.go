@@ -48,6 +48,8 @@ type Client struct {
 	FirewallVersion          int        `json:"firewall_version" gorm:"column:firewall_version;default:0"`
 	ServiceProtection        bool       `json:"service_protection" gorm:"column:service_protection;default:false"`
 	ServiceProtectionVersion int        `json:"service_protection_version" gorm:"column:service_protection_version;default:0"`
+	ReverseProxy             bool       `json:"reverse_proxy" gorm:"column:reverse_proxy;default:false"`
+	ReverseProxyVersion      int        `json:"reverse_proxy_version" gorm:"column:reverse_proxy_version;default:0"`
 	VLESSReverse             bool       `json:"vless_reverse" gorm:"column:vless_reverse;default:false"`
 	TrafficLimit             int64      `json:"traffic_limit" gorm:"type:bigint"`
 	TrafficLimitType         string     `json:"traffic_limit_type" gorm:"type:varchar(10);default:'sum'"` // 流量阈值类型：sum max min up down

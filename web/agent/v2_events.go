@@ -144,6 +144,9 @@ func v2EventCoalesceKey(event v2.Event) string {
 	if event.Method == v2.MethodAgentProtectionApplyConfig || event.Method == v2.MethodAgentProtectionPrecheck || event.Method == v2.MethodAgentProtectionUpgrade || event.Method == v2.MethodAgentProtectionSyncIntel {
 		return event.Method
 	}
+	if event.Method == v2.MethodAgentReverseProxyApply || event.Method == v2.MethodAgentReverseProxyPrecheck || event.Method == v2.MethodAgentReverseProxyInstall {
+		return event.Method
+	}
 	if event.Method == v2.MethodAgentProtectionGroupSnapshot {
 		switch p := event.Params.(type) {
 		case v2.ProtectionGroupSnapshotParams:

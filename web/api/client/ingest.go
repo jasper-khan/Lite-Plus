@@ -48,12 +48,16 @@ func ingestAgentCapabilities(uuid string, params v2.PullParams) {
 	clients.SetVLESSReverseCapability(uuid, slices.Contains(params.Capabilities, v2.CapabilityVLESSReverse))
 	firewall := false
 	protection := false
+	reverseProxy := false
 	for _, capability := range params.Capabilities {
 		if capability == v2.CapabilityFirewall {
 			firewall = true
 		}
 		if capability == v2.CapabilityServiceProtection {
 			protection = true
+		}
+		if capability == v2.CapabilityReverseProxy {
+			reverseProxy = true
 		}
 	}
 	fwVersion := 0
@@ -66,6 +70,11 @@ func ingestAgentCapabilities(uuid string, params v2.PullParams) {
 		protVersion = params.CapabilityVersions[v2.CapabilityServiceProtection]
 	}
 	clients.SetProtectionCapability(uuid, protection, protVersion)
+	rpVersion := 0
+	if reverseProxy && params.CapabilityVersions != nil {
+		rpVersion = params.CapabilityVersions[v2.CapabilityReverseProxy]
+	}
+	clients.SetReverseProxyCapability(uuid, reverseProxy, rpVersion)
 }
 
 const pingResultLookback = 6 * time.Hour

@@ -166,6 +166,7 @@ func deleteClient(db *gorm.DB, clientUuid string) (bool, error) {
 			"protection group member":         &models.ProtectionGroupMember{},
 			"protection group leave":          &models.ProtectionGroupLeave{},
 			"protection upgrade ops":          &models.ProtectionUpgradeOp{},
+			"reverse proxy config":            &models.ClientReverseProxyConfig{},
 		} {
 			if !tx.Migrator().HasTable(model) {
 				continue
@@ -1364,5 +1365,46 @@ func SetProtectionCapability(uuid string, supported bool, version int) {
 	patchCachedClient(db, uuid, func(c *models.Client) {
 		c.ServiceProtection = supported
 		c.ServiceProtectionVersion = version
+	})
+}
+
+var (
+	reverseProxyCapabilityMu   sync.Mutex
+	reverseProxyCapabilitySeen = map[string][2]int{}
+)
+
+func SetReverseProxyCapability(uuid string, supported bool, version int) {
+	uuid = strings.TrimSpace(uuid)
+	if uuid == "" {
+		return
+	}
+	if !supported {
+		version = 0
+	}
+	flag := 0
+	if supported {
+		flag = 1
+	}
+	next := [2]int{flag, version}
+	reverseProxyCapabilityMu.Lock()
+	prev, exists := reverseProxyCapabilitySeen[uuid]
+	if exists && prev == next {
+		reverseProxyCapabilityMu.Unlock()
+		return
+	}
+	reverseProxyCapabilitySeen[uuid] = next
+	reverseProxyCapabilityMu.Unlock()
+
+	db := dbcore.GetDBInstance()
+	if err := db.Model(&models.Client{}).Where("uuid = ?", uuid).Updates(map[string]any{
+		"reverse_proxy":         supported,
+		"reverse_proxy_version": version,
+	}).Error; err != nil {
+		logger.Errorf("reverse_proxy", "failed to record reverse proxy capability for %s: %v", uuid, err)
+		return
+	}
+	patchCachedClient(db, uuid, func(c *models.Client) {
+		c.ReverseProxy = supported
+		c.ReverseProxyVersion = version
 	})
 }
