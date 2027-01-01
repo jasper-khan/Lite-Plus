@@ -14,15 +14,17 @@ import (
 )
 
 const (
-	MaxRules    = 200
-	MaxComment  = 120
-	DefaultPrio = 100
-	MinPriority = 1
-	MaxPriority = 9999
+	MaxRules       = 200
+	MaxRuleSources = 16
+	MaxComment     = 120
+	DefaultPrio    = 100
+	MinPriority    = 1
+	MaxPriority    = 9999
 )
 
 var (
 	ErrTooManyRules          = errors.New("firewall rule limit exceeded")
+	ErrTooManyRuleSources    = errors.New("firewall rule source limit exceeded")
 	ErrInvalidRule           = errors.New("invalid firewall rule")
 	ErrDuplicateRule         = errors.New("firewall rule already exists")
 	ErrInvalidStack          = errors.New("firewall stack must be v4 or v6")
@@ -398,6 +400,37 @@ func parsePort(raw string) (int, error) {
 }
 
 func normalizeSource(raw, stack string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "*" || strings.EqualFold(raw, "any") {
+		return "", nil
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	if len(parts) > MaxRuleSources {
+		return "", ErrTooManyRuleSources
+	}
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		one, err := normalizeOneSource(part, stack)
+		if err != nil {
+			return "", err
+		}
+		if one == "" {
+			// A wildcard entry makes the whole rule unsourced, same as one "0.0.0.0/0".
+			return "", nil
+		}
+		if _, ok := seen[one]; ok {
+			continue
+		}
+		seen[one] = struct{}{}
+		out = append(out, one)
+	}
+	return strings.Join(out, ","), nil
+}
+
+func normalizeOneSource(raw, stack string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "*" || strings.EqualFold(raw, "any") || raw == "0.0.0.0/0" && stack == v2.FirewallStackV4 || raw == "::/0" && stack == v2.FirewallStackV6 {
 		return "", nil

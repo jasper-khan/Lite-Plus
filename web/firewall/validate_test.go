@@ -105,6 +105,55 @@ func TestNormalizeRuleSeparatesSourceByStack(t *testing.T) {
 	}
 }
 
+func TestNormalizeRuleSourceList(t *testing.T) {
+	rule, err := NormalizeRule(v2.FirewallRule{
+		Action:   "allow",
+		Protocol: "tcp",
+		Port:     "443",
+		Source:   "203.0.113.7, 198.51.100.0/24,203.0.113.7",
+		Stack:    "v4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rule.Source != "203.0.113.7/32,198.51.100.0/24" {
+		t.Fatalf("source list must split, trim and dedupe: %q", rule.Source)
+	}
+	any, err := NormalizeRule(v2.FirewallRule{
+		Action:   "allow",
+		Protocol: "tcp",
+		Port:     "443",
+		Source:   "203.0.113.7,0.0.0.0/0",
+		Stack:    "v4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if any.Source != "" {
+		t.Fatalf("wildcard entry must collapse the rule to any source: %q", any.Source)
+	}
+	_, err = NormalizeRule(v2.FirewallRule{
+		Action:   "allow",
+		Protocol: "tcp",
+		Port:     "443",
+		Source:   "203.0.113.7,2001:db8::/32",
+		Stack:    "v4",
+	})
+	if !errors.Is(err, ErrStackSource) {
+		t.Fatalf("mixed-family source list must fail with ErrStackSource, got %v", err)
+	}
+	_, err = NormalizeRule(v2.FirewallRule{
+		Action:   "allow",
+		Protocol: "tcp",
+		Port:     "443",
+		Source:   strings.Repeat("203.0.113.7,", MaxRuleSources) + "198.51.100.9",
+		Stack:    "v4",
+	})
+	if !errors.Is(err, ErrTooManyRuleSources) {
+		t.Fatalf("oversized source list must fail with ErrTooManyRuleSources, got %v", err)
+	}
+}
+
 func TestStacksForInbound(t *testing.T) {
 	if got := StacksForInbound("dual"); len(got) != 2 || got[0] != "v4" || got[1] != "v6" {
 		t.Fatalf("%v", got)
