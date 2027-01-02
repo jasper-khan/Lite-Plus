@@ -40,8 +40,8 @@ const (
 )
 
 var (
-	waitMu        sync.Mutex
-	waiters       = map[string]*pendingWaiter{}
+	waitMu         sync.Mutex
+	waiters        = map[string]*pendingWaiter{}
 	trackedApplies = map[string]trackedApply{}
 )
 

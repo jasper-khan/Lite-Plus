@@ -116,6 +116,7 @@ var phrases = map[string][4]string{
 	"audit.login_password":               {"通过密码登录", "Signed in with a password", "パスワードでログインしました", "使用密碼登入"},
 	"audit.logout":                       {"退出了登录", "Signed out", "ログアウトしました", "已登出"},
 	"audit.mcp_approve":                  {"批准了 MCP 授权 {{id}}", "Approved MCP authorization {{id}}", "MCP 認可 {{id}} を承認しました", "已核准 MCP 授權 {{id}}"},
+	"audit.mcp_approve_long":             {"批准了长期 MCP 授权 {{id}}，撤销前有效，记录到期 {{expires_at}}", "Approved long-term MCP authorization {{id}}, valid until revoked, recorded expiry {{expires_at}}", "長期 MCP 認可 {{id}} を承認しました。取り消すまで有効で、記録上の期限は {{expires_at}} です", "已核准永久 MCP 授權 {{id}}，廢止前皆有效（紀錄保留至 {{expires_at}}）"},
 	"audit.mcp_deny":                     {"拒绝了 MCP 授权 {{id}}", "Denied MCP authorization {{id}}", "MCP 認可 {{id}} を拒否しました", "已拒絕 MCP 授權 {{id}}"},
 	"audit.mcp_terminal_close":           {"断开了服务器「{{name}}」的 MCP 终端，持续 {{duration}}", "Disconnected the MCP terminal for {{name}} after {{duration}}", "サーバー「{{name}}」の MCP ターミナルを切断しました（{{duration}}）", "已中斷伺服器「{{name}}」的 MCP 終端機，持續 {{duration}}"},
 	"audit.mcp_terminal_open":            {"建立了服务器「{{name}}」的 MCP 终端", "Opened an MCP terminal for {{name}}", "サーバー「{{name}}」の MCP ターミナルを開始しました", "已建立伺服器「{{name}}」的 MCP 終端機"},
