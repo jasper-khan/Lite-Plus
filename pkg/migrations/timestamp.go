@@ -27,9 +27,6 @@ var legacyTimestampColumns = [...]timestampColumn{
 	{table: "clients", column: "expired_at"},
 	{table: "clients", column: "created_at"},
 	{table: "clients", column: "updated_at"},
-	{table: "client_infos", column: "expired_at"},
-	{table: "client_infos", column: "created_at"},
-	{table: "client_infos", column: "updated_at"},
 	{table: "users", column: "created_at"},
 	{table: "users", column: "updated_at"},
 	{table: "sessions", column: "latest_online"},
@@ -38,12 +35,6 @@ var legacyTimestampColumns = [...]timestampColumn{
 	{table: "logs", column: "time"},
 	{table: "offline_notifications", column: "last_notified"},
 	{table: "load_notifications", column: "last_notified"},
-	{table: "records", column: "time"},
-	{table: "records_long_term", column: "time"},
-	{table: "gpu_records", column: "time"},
-	{table: "ping_records", column: "time"},
-	{table: "configs", column: "created_at"},
-	{table: "configs", column: "updated_at"},
 }
 
 var legacyTimestampLayouts = [...]string{
@@ -208,7 +199,7 @@ func legacyTimestampLocation() *time.Location {
 }
 
 func timestampMigrationDone(db *gorm.DB) bool {
-	if !db.Migrator().HasTable(&appconfig.ConfigItem{}) || hasLegacyConfigTable(db) {
+	if !db.Migrator().HasTable(&appconfig.ConfigItem{}) {
 		return false
 	}
 	var item appconfig.ConfigItem
@@ -219,9 +210,6 @@ func timestampMigrationDone(db *gorm.DB) bool {
 }
 
 func markTimestampMigrationDone(db *gorm.DB) error {
-	if hasLegacyConfigTable(db) {
-		return fmt.Errorf("new config item table is unavailable")
-	}
 	if !db.Migrator().HasTable(&appconfig.ConfigItem{}) {
 		if err := db.AutoMigrate(&appconfig.ConfigItem{}); err != nil {
 			return fmt.Errorf("create config item table: %w", err)

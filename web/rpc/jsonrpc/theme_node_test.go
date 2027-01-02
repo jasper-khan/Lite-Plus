@@ -14,47 +14,47 @@ func sampleThemeClient(hidden bool, token string) models.Client {
 	day := 4
 	expired := time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
 	return models.Client{
-		UUID:                   "node-1",
-		Token:                  token,
-		Name:                   "edge",
-		CpuName:                "cpu",
-		Virtualization:         "kvm",
-		Arch:                   "amd64",
-		CpuCores:               4,
-		CpuPhysicalCores:       2,
-		OS:                     "linux",
-		KernelVersion:          "6.1",
-		GpuName:                "none",
-		IPv4:                   "1.2.3.4",
-		IPv6:                   "2001:db8::1",
-		Region:                 "HK",
-		RegionOverride:         "",
-		Remark:                 "private",
-		PublicRemark:           "public",
-		MemTotal:               1024,
-		SwapTotal:              512,
-		DiskTotal:              2048,
-		Version:                "agent-9",
-		Weight:                 1,
-		Price:                  10,
-		BillingCycle:           30,
-		AutoRenewal:            true,
-		Currency:               "USD",
-		ExpiredAt:              &expired,
-		Group:                  "prod",
-		Tags:                   "tag",
-		Bandwidth:              "1G",
-		Hidden:                 hidden,
-		TrafficLimit:           100,
-		TrafficLimitType:       "sum",
-		TrafficResetDay:        &day,
-		TrafficResetAllowance:  50,
-		TrafficResetCycle:      "month",
-		EffectiveTrafficLimit:  80,
-		EffectiveTrafficType:   "max",
-		DeploymentStatus:       "applied",
-		CreatedAt:              time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC),
-		UpdatedAt:              time.Date(2021, 1, 2, 3, 4, 5, 0, time.UTC),
+		UUID:                  "node-1",
+		Token:                 token,
+		Name:                  "edge",
+		CpuName:               "cpu",
+		Virtualization:        "kvm",
+		Arch:                  "amd64",
+		CpuCores:              4,
+		CpuPhysicalCores:      2,
+		OS:                    "linux",
+		KernelVersion:         "6.1",
+		GpuName:               "none",
+		IPv4:                  "1.2.3.4",
+		IPv6:                  "2001:db8::1",
+		Region:                "HK",
+		RegionOverride:        "",
+		Remark:                "private",
+		PublicRemark:          "public",
+		MemTotal:              1024,
+		SwapTotal:             512,
+		DiskTotal:             2048,
+		Version:               "agent-9",
+		Weight:                1,
+		Price:                 10,
+		BillingCycle:          30,
+		AutoRenewal:           true,
+		Currency:              "USD",
+		ExpiredAt:             &expired,
+		Group:                 "prod",
+		Tags:                  "tag",
+		Bandwidth:             "1G",
+		Hidden:                hidden,
+		TrafficLimit:          100,
+		TrafficLimitType:      "sum",
+		TrafficResetDay:       &day,
+		TrafficResetAllowance: 50,
+		TrafficResetCycle:     "month",
+		EffectiveTrafficLimit: 80,
+		EffectiveTrafficType:  "max",
+		DeploymentStatus:      "applied",
+		CreatedAt:             time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC),
+		UpdatedAt:             time.Date(2021, 1, 2, 3, 4, 5, 0, time.UTC),
 	}
 }
 
@@ -283,8 +283,12 @@ func TestPublicRPCClientsOmitFirewallCapabilities(t *testing.T) {
 	node := sampleThemeClient(false, "secret-token")
 	node.Firewall = true
 	node.FirewallVersion = 1
+	node.ServiceProtection = true
+	node.ServiceProtectionVersion = 1
+	node.ReverseProxy = true
+	node.ReverseProxyVersion = 1
 	keys := jsonObjectKeys(t, publicRPCClients([]models.Client{node})[0])
-	for _, forbidden := range []string{"firewall", "firewall_version"} {
+	for _, forbidden := range []string{"firewall", "firewall_version", "service_protection", "service_protection_version", "reverse_proxy", "reverse_proxy_version"} {
 		if keys[forbidden] {
 			t.Fatalf("RPC client leaked %q", forbidden)
 		}

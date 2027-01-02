@@ -2,6 +2,7 @@ package jsonrpc
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/nuomiiiii/lite/utils/notifier"
 	agent_runtime "github.com/nuomiiiii/lite/web/agent"
 	"github.com/nuomiiiii/lite/web/firewall"
+	"github.com/nuomiiiii/lite/web/protection"
 )
 
 // admin.client.go
@@ -140,6 +142,9 @@ func adminEditClient(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.Js
 	}
 	dispatch, err := clients.SaveClientForDispatch(update)
 	if err != nil {
+		if errors.Is(err, clients.ErrFieldNotEditable) {
+			return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
+		}
 		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
 	}
 	_, dayChanged := update["traffic_reset_day"]
@@ -191,8 +196,21 @@ func adminRemoveClient(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 			reversePeers = append(reversePeers, chain.HomeNodeUUID)
 		}
 	}
-	metricstore.BlockEntityWrites(params.UUID)
+	fwActive, err := firewall.NodeHasActiveIntent(params.UUID)
+	if err != nil {
+		return nil, rpc.MakeError(rpc.InternalError, "Failed to check firewall state: "+err.Error(), nil)
+	}
+	protActive, err := protection.NodeHasActiveConfig(params.UUID)
+	if err != nil {
+		return nil, rpc.MakeError(rpc.InternalError, "Failed to check service protection state: "+err.Error(), nil)
+	}
+	if fwActive || protActive {
+		if err := denyAPIKey(ctx); err != nil {
+			return nil, err
+		}
+	}
 	firewall.ClearNode(params.UUID)
+	metricstore.BlockEntityWrites(params.UUID)
 	agent_runtime.DeleteConnectedClients(params.UUID)
 	notifier.ForgetClient(params.UUID)
 	if err := clients.DeleteClient(params.UUID); err != nil {

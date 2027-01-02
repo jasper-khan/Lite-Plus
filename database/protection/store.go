@@ -1,6 +1,7 @@
 package protection
 
 import (
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -42,8 +43,13 @@ const (
 	DeliveryUnsupported = "unsupported"
 )
 
+// readDB resolves the active read-only pool on every query; overridable in
+// package tests to exercise exported read functions against a strict
+// mode=ro&_query_only=1 file-backed SQLite database.
+var readDB = dbcore.GetReadDBInstance
+
 func GetConfig(uuid string) (*models.ClientProtectionConfig, error) {
-	return GetConfigTx(dbcore.GetDBInstance(), uuid)
+	return GetConfigTx(readDB(), uuid)
 }
 
 func GetConfigTx(tx *gorm.DB, uuid string) (*models.ClientProtectionConfig, error) {
@@ -62,16 +68,72 @@ func GetConfigTx(tx *gorm.DB, uuid string) (*models.ClientProtectionConfig, erro
 	return &row, nil
 }
 
+// GetCapabilitiesByClients batch-loads only capability_json from the read pool
+// so protection views and group readiness checks avoid N+1 full-row fetches.
+func GetCapabilitiesByClients(uuids []string) (map[string]*v2.ProtectionCapability, error) {
+	out := make(map[string]*v2.ProtectionCapability)
+	if len(uuids) == 0 {
+		return out, nil
+	}
+	seen := make(map[string]struct{}, len(uuids))
+	clean := make([]string, 0, len(uuids))
+	for _, id := range uuids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		clean = append(clean, id)
+	}
+	if len(clean) == 0 {
+		return out, nil
+	}
+	const chunkSize = 200
+	for start := 0; start < len(clean); start += chunkSize {
+		end := start + chunkSize
+		if end > len(clean) {
+			end = len(clean)
+		}
+		var rows []struct {
+			Client         string `gorm:"column:client"`
+			CapabilityJSON string `gorm:"column:capability_json"`
+		}
+		if err := readDB().Model(&models.ClientProtectionConfig{}).
+			Select("client", "capability_json").
+			Where("client IN ?", clean[start:end]).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if strings.TrimSpace(row.CapabilityJSON) == "" {
+				continue
+			}
+			var cap v2.ProtectionCapability
+			if json.Unmarshal([]byte(row.CapabilityJSON), &cap) == nil {
+				out[row.Client] = &cap
+			}
+		}
+	}
+	return out, nil
+}
+
 func EnsureConfig(uuid string) (*models.ClientProtectionConfig, error) {
-	row, err := GetConfig(uuid)
-	if err != nil {
+	uuid = strings.TrimSpace(uuid)
+	if uuid == "" {
+		return nil, nil
+	}
+	db := dbcore.GetDBInstance()
+	var row models.ClientProtectionConfig
+	if err := db.Where("client = ?", uuid).Take(&row).Error; err == nil {
+		return &row, nil
+	} else if err != gorm.ErrRecordNotFound {
 		return nil, err
 	}
-	if row != nil {
-		return row, nil
-	}
 	now := time.Now().UTC()
-	row = &models.ClientProtectionConfig{
+	fresh := models.ClientProtectionConfig{
 		Client:        uuid,
 		WhitelistJSON: "[]",
 		SourcesJSON:   "[]",
@@ -80,10 +142,13 @@ func EnsureConfig(uuid string) (*models.ClientProtectionConfig, error) {
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	if err := dbcore.GetDBInstance().Create(row).Error; err != nil {
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&fresh).Error; err != nil {
 		return nil, err
 	}
-	return row, nil
+	if err := db.Where("client = ?", uuid).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
 type protectionExtras struct {
@@ -286,7 +351,30 @@ func pruneExpiredActivity(db *gorm.DB, now time.Time) error {
 	for {
 		var ids []string
 		err := db.Model(&models.ProtectionBan{}).
-			Where("(status = ? AND created_at < ?) OR expires_at < ?", v2.ProtectionBanRevoked, cutoff, cutoff).
+			Where("expires_at < ?", cutoff).
+			Limit(activityCleanupBatch).
+			Pluck("ban_id", &ids).Error
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			break
+		}
+		if err := db.Where("ban_id IN ?", ids).Delete(&models.ProtectionBan{}).Error; err != nil {
+			return err
+		}
+	}
+	revokedWhere := "status = 'revoked' AND created_at < ?"
+	revokedArgs := []any{cutoff}
+	if v2.ProtectionBanRevoked != "revoked" {
+		revokedWhere = "status = ? AND created_at < ?"
+		revokedArgs = []any{v2.ProtectionBanRevoked, cutoff}
+	}
+	for {
+		var ids []string
+		// Literal status matches covering partial index idx_prot_bans_revoked_created.
+		err := db.Model(&models.ProtectionBan{}).
+			Where(revokedWhere, revokedArgs...).
 			Limit(activityCleanupBatch).
 			Pluck("ban_id", &ids).Error
 		if err != nil {
@@ -307,7 +395,7 @@ func pruneExpiredActivity(db *gorm.DB, now time.Time) error {
 		return err
 	}
 	var rows []models.ClientProtectionConfig
-	if err := db.Where("report_json <> '' AND report_json <> 'null'").Find(&rows).Error; err != nil {
+	if err := db.Select("client", "report_json").Where("report_json <> '' AND report_json <> 'null'").Find(&rows).Error; err != nil {
 		return err
 	}
 	for i := range rows {
@@ -391,12 +479,12 @@ func ReportFromRow(row *models.ClientProtectionConfig) *v2.ProtectionReportParam
 
 func ListGroups() ([]models.ProtectionGroup, error) {
 	var rows []models.ProtectionGroup
-	err := dbcore.GetDBInstance().Order("name").Find(&rows).Error
+	err := readDB().Order("name").Find(&rows).Error
 	return rows, err
 }
 
 func GetGroup(id string) (*models.ProtectionGroup, error) {
-	return GetGroupTx(dbcore.GetDBInstance(), id)
+	return GetGroupTx(readDB(), id)
 }
 
 func GetGroupTx(tx *gorm.DB, id string) (*models.ProtectionGroup, error) {
@@ -421,8 +509,7 @@ func SaveGroup(row *models.ProtectionGroup) error {
 }
 
 func DueClientUUIDs() ([]string, error) {
-	db := dbcore.GetDBInstance()
-	if db == nil {
+	if readDB() == nil {
 		return nil, nil
 	}
 	seen := map[string]struct{}{}
@@ -442,22 +529,22 @@ func DueClientUUIDs() ([]string, error) {
 	}
 
 	var cfgClients []string
-	if err := db.Model(&models.ClientProtectionConfig{}).
-		Where("revision > 0 AND (applied_revision < revision OR delivery_status IN ?)",
-			[]string{DeliveryPending, DeliveryQueued, DeliverySent, DeliveryFailed, ""}).
+	// Literal status values match partial index idx_client_protection_configs_due.
+	if err := readDB().Model(&models.ClientProtectionConfig{}).
+		Where("revision > 0 AND (applied_revision < revision OR delivery_status IN ('pending', 'queued', 'sent', 'failed', ''))").
 		Pluck("client", &cfgClients).Error; err != nil {
 		return nil, err
 	}
 	add(cfgClients)
 
 	var leaveClients []string
-	if err := db.Model(&models.ProtectionGroupLeave{}).Pluck("client", &leaveClients).Error; err != nil {
+	if err := readDB().Model(&models.ProtectionGroupLeave{}).Pluck("client", &leaveClients).Error; err != nil {
 		return nil, err
 	}
 	add(leaveClients)
 
 	var memberClients []string
-	if err := db.Model(&models.ProtectionGroupMember{}).
+	if err := readDB().Model(&models.ProtectionGroupMember{}).
 		Joins("INNER JOIN protection_groups ON protection_groups.id = protection_group_members.group_id").
 		Where("protection_group_members.applied_revision < protection_groups.revision OR protection_group_members.delivery_status IN ?",
 			[]string{DeliveryPending, DeliveryQueued, DeliverySent, DeliveryFailed, ""}).
@@ -485,7 +572,7 @@ func DeleteGroup(id string) error {
 			return err
 		}
 		var cfgs []models.ClientProtectionConfig
-		if err := tx.Where("policies_json LIKE ?", "%"+id+"%").Find(&cfgs).Error; err != nil {
+		if err := tx.Select("client", "policies_json").Where("policies_json LIKE ?", "%"+id+"%").Find(&cfgs).Error; err != nil {
 			return err
 		}
 		now := time.Now().UTC()
@@ -670,33 +757,46 @@ func UpdateGroupAndBump(id, name string, enabled bool) (*models.ProtectionGroup,
 
 func ListMembers(groupID string) ([]models.ProtectionGroupMember, error) {
 	var rows []models.ProtectionGroupMember
-	err := dbcore.GetDBInstance().Where("group_id = ?", groupID).Find(&rows).Error
+	err := readDB().Where("group_id = ?", groupID).Find(&rows).Error
+	return rows, err
+}
+
+func ListAllMembers() ([]models.ProtectionGroupMember, error) {
+	var rows []models.ProtectionGroupMember
+	err := readDB().Find(&rows).Error
 	return rows, err
 }
 
 func ListMemberships(uuid string) ([]models.ProtectionGroupMember, error) {
 	var rows []models.ProtectionGroupMember
-	err := dbcore.GetDBInstance().Where("client = ?", uuid).Find(&rows).Error
+	err := readDB().Where("client = ?", uuid).Find(&rows).Error
 	return rows, err
 }
 
 func ReplaceMembers(groupID string, clients []string) error {
-	db := dbcore.GetDBInstance()
-	if err := db.Where("group_id = ?", groupID).Delete(&models.ProtectionGroupMember{}).Error; err != nil {
-		return err
-	}
 	now := time.Now().UTC()
+	seen := make(map[string]struct{}, len(clients))
+	rows := make([]models.ProtectionGroupMember, 0, len(clients))
 	for _, uuid := range clients {
 		uuid = strings.TrimSpace(uuid)
 		if uuid == "" {
 			continue
 		}
-		row := models.ProtectionGroupMember{GroupID: groupID, Client: uuid, UpdatedAt: now}
-		if err := db.Create(&row).Error; err != nil {
+		if _, dup := seen[uuid]; dup {
+			continue
+		}
+		seen[uuid] = struct{}{}
+		rows = append(rows, models.ProtectionGroupMember{GroupID: groupID, Client: uuid, UpdatedAt: now})
+	}
+	return dbcore.GetDBInstance().Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("group_id = ?", groupID).Delete(&models.ProtectionGroupMember{}).Error; err != nil {
 			return err
 		}
-	}
-	return nil
+		if len(rows) == 0 {
+			return nil
+		}
+		return tx.CreateInBatches(&rows, 200).Error
+	})
 }
 
 func AddMemberTx(tx *gorm.DB, groupID, uuid string) (bool, error) {
@@ -720,7 +820,7 @@ func AddMemberTx(tx *gorm.DB, groupID, uuid string) (bool, error) {
 }
 
 func IsMember(groupID, uuid string) bool {
-	return IsMemberTx(dbcore.GetDBInstance(), groupID, uuid)
+	return IsMemberTx(readDB(), groupID, uuid)
 }
 
 func IsMemberTx(tx *gorm.DB, groupID, uuid string) bool {
@@ -757,7 +857,7 @@ func RecordLeave(groupID, uuid string, revision uint64) error {
 
 func ListPendingLeaves(uuid string) ([]models.ProtectionGroupLeave, error) {
 	var rows []models.ProtectionGroupLeave
-	err := dbcore.GetDBInstance().Where("client = ?", strings.TrimSpace(uuid)).Find(&rows).Error
+	err := readDB().Where("client = ?", strings.TrimSpace(uuid)).Find(&rows).Error
 	return rows, err
 }
 
@@ -863,7 +963,7 @@ func upsertBanRow(db *gorm.DB, row models.ProtectionBan) (bool, error) {
 
 func GetBanByEvent(eventID string) (*models.ProtectionBan, error) {
 	var row models.ProtectionBan
-	err := dbcore.GetDBInstance().Where("event_id = ?", eventID).Take(&row).Error
+	err := readDB().Where("event_id = ?", eventID).Take(&row).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
 	}
@@ -876,7 +976,7 @@ func GetBanByEvent(eventID string) (*models.ProtectionBan, error) {
 func ListActiveBans(uuid string) ([]models.ProtectionBan, error) {
 	var rows []models.ProtectionBan
 	now := time.Now().UTC()
-	q := dbcore.GetDBInstance().Where("status = ? AND expires_at > ?", v2.ProtectionBanActive, now)
+	q := readDB().Where("status = ? AND expires_at > ?", v2.ProtectionBanActive, now)
 	if uuid != "" {
 		q = q.Where("source_node = ? OR group_id IN (SELECT group_id FROM protection_group_members WHERE client = ?)", uuid, uuid)
 	}
@@ -889,7 +989,7 @@ func ListRecentBans(uuid string, limit int) ([]models.ProtectionBan, error) {
 		limit = maxStoredActivityBans
 	}
 	var rows []models.ProtectionBan
-	q := dbcore.GetDBInstance()
+	q := readDB()
 	if uuid != "" {
 		q = q.Where("source_node = ? OR group_id IN (SELECT group_id FROM protection_group_members WHERE client = ?)", uuid, uuid)
 	}
@@ -900,7 +1000,7 @@ func ListRecentBans(uuid string, limit int) ([]models.ProtectionBan, error) {
 func ListGroupBans(groupID string) ([]models.ProtectionBan, error) {
 	var rows []models.ProtectionBan
 	now := time.Now().UTC()
-	err := dbcore.GetDBInstance().Where("group_id = ? AND status = ? AND expires_at > ?", groupID, v2.ProtectionBanActive, now).Find(&rows).Error
+	err := readDB().Where("group_id = ? AND status = ? AND expires_at > ?", groupID, v2.ProtectionBanActive, now).Find(&rows).Error
 	return rows, err
 }
 
@@ -933,12 +1033,6 @@ func RevokeGroupIP(groupID, ip string, resetAt time.Time) (uint64, error) {
 		}).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&models.ProtectionBan{}).Where("ip = ? AND reason_type IN ? AND status = ? AND group_id = ?", ip, v2.ProtectionAutoBanReasons(), v2.ProtectionBanActive, groupID).Updates(map[string]any{
-			"status":           v2.ProtectionBanRevoked,
-			"revoked_revision": revision,
-		}).Error; err != nil {
-			return err
-		}
 		row := models.ProtectionRevoke{GroupID: groupID, IP: ip, Revision: revision, ResetAt: resetAt}
 		return tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error
 	})
@@ -949,7 +1043,7 @@ func LoadGroupSnapshot(groupID string) (uint64, []models.ProtectionBan, map[stri
 	var revision uint64
 	var bans []models.ProtectionBan
 	revoked := map[string]v2.ProtectionRevoke{}
-	err := dbcore.GetDBInstance().Transaction(func(tx *gorm.DB) error {
+	err := readDB().Transaction(func(tx *gorm.DB) error {
 		var group models.ProtectionGroup
 		if err := tx.Where("id = ?", groupID).Take(&group).Error; err != nil {
 			return err
@@ -977,7 +1071,7 @@ func LoadGroupSnapshot(groupID string) (uint64, []models.ProtectionBan, map[stri
 		}
 		bans = append([]models.ProtectionBan(nil), kept...)
 		return nil
-	})
+	}, &sql.TxOptions{ReadOnly: true})
 	return revision, bans, revoked, err
 }
 
@@ -996,7 +1090,7 @@ func HasGroupedBan(uuid, ip string) bool {
 	}
 	var n int64
 	now := time.Now().UTC()
-	err := dbcore.GetDBInstance().Model(&models.ProtectionBan{}).Where(
+	err := readDB().Model(&models.ProtectionBan{}).Where(
 		"ip = ? AND status = ? AND group_id <> ? AND expires_at > ? AND (source_node = ? OR group_id IN (SELECT group_id FROM protection_group_members WHERE client = ?))",
 		ip, v2.ProtectionBanActive, "", now, uuid, uuid,
 	).Count(&n).Error
@@ -1004,14 +1098,17 @@ func HasGroupedBan(uuid, ip string) bool {
 }
 
 func LocalAutoSourceNodes(groupID, ip string) map[string]bool {
-	var rows []models.ProtectionBan
-	err := dbcore.GetDBInstance().Where("ip = ? AND reason_type IN ? AND (group_id = ? OR (group_id = ? AND source_node IN (SELECT client FROM protection_group_members WHERE group_id = ?)))", ip, v2.ProtectionAutoBanReasons(), groupID, "", groupID).Find(&rows).Error
+	var nodes []string
+	err := readDB().Model(&models.ProtectionBan{}).
+		Distinct("source_node").
+		Where("ip = ? AND reason_type IN ? AND (group_id = ? OR (group_id = ? AND source_node IN (SELECT client FROM protection_group_members WHERE group_id = ?)))", ip, v2.ProtectionAutoBanReasons(), groupID, "", groupID).
+		Pluck("source_node", &nodes).Error
 	if err != nil {
 		return map[string]bool{}
 	}
-	out := map[string]bool{}
-	for _, row := range rows {
-		out[row.SourceNode] = true
+	out := make(map[string]bool, len(nodes))
+	for _, node := range nodes {
+		out[node] = true
 	}
 	return out
 }
@@ -1044,7 +1141,7 @@ func RevokeWhitelisted(uuid string, ips []string) error {
 
 func ListRevokes(groupID string) (map[string]v2.ProtectionRevoke, error) {
 	var rows []models.ProtectionRevoke
-	if err := dbcore.GetDBInstance().Where("group_id = ?", groupID).Find(&rows).Error; err != nil {
+	if err := readDB().Where("group_id = ?", groupID).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := map[string]v2.ProtectionRevoke{}
@@ -1054,13 +1151,25 @@ func ListRevokes(groupID string) (map[string]v2.ProtectionRevoke, error) {
 	return out, nil
 }
 
+func GetRevoke(groupID, ip string) (*v2.ProtectionRevoke, bool, error) {
+	var row models.ProtectionRevoke
+	err := readDB().Where("group_id = ? AND ip = ?", groupID, ip).Take(&row).Error
+	if err == gorm.ErrRecordNotFound {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return &v2.ProtectionRevoke{Revision: row.Revision, ResetAt: row.ResetAt.UTC().Format(time.RFC3339Nano)}, true, nil
+}
+
 func SaveUpgradeOp(row *models.ProtectionUpgradeOp) error {
 	return dbcore.GetDBInstance().Clauses(clause.OnConflict{UpdateAll: true}).Create(row).Error
 }
 
 func LatestUpgradeOp(uuid string) (*models.ProtectionUpgradeOp, error) {
 	var row models.ProtectionUpgradeOp
-	err := dbcore.GetDBInstance().Where("client = ?", uuid).Order("started_at desc").Take(&row).Error
+	err := readDB().Where("client = ?", uuid).Order("started_at desc").Take(&row).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
 	}
@@ -1072,7 +1181,7 @@ func LatestUpgradeOp(uuid string) (*models.ProtectionUpgradeOp, error) {
 
 func ActiveUpgradeOp(uuid string) (*models.ProtectionUpgradeOp, error) {
 	var row models.ProtectionUpgradeOp
-	err := dbcore.GetDBInstance().Where("client = ? AND finished_at IS NULL", uuid).Order("started_at desc").Take(&row).Error
+	err := readDB().Where("client = ? AND finished_at IS NULL", uuid).Order("started_at desc").Take(&row).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
 	}
@@ -1083,20 +1192,21 @@ func ActiveUpgradeOp(uuid string) (*models.ProtectionUpgradeOp, error) {
 }
 
 func DeleteClient(uuid string) error {
-	db := dbcore.GetDBInstance()
-	if err := db.Where("client = ?", uuid).Delete(&models.ClientProtectionConfig{}).Error; err != nil {
-		return err
-	}
-	if err := db.Where("client = ?", uuid).Delete(&models.ProtectionGroupMember{}).Error; err != nil {
-		return err
-	}
-	if err := db.Where("client = ?", uuid).Delete(&models.ProtectionGroupLeave{}).Error; err != nil {
-		return err
-	}
-	if err := db.Where("source_node = ?", uuid).Delete(&models.ProtectionBan{}).Error; err != nil {
-		return err
-	}
-	return db.Where("client = ?", uuid).Delete(&models.ProtectionUpgradeOp{}).Error
+	return dbcore.GetDBInstance().Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("client = ?", uuid).Delete(&models.ClientProtectionConfig{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("client = ?", uuid).Delete(&models.ProtectionGroupMember{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("client = ?", uuid).Delete(&models.ProtectionGroupLeave{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("source_node = ?", uuid).Delete(&models.ProtectionBan{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("client = ?", uuid).Delete(&models.ProtectionUpgradeOp{}).Error
+	})
 }
 
 func marshalJSON(v any) string {

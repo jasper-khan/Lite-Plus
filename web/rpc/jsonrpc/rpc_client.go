@@ -23,6 +23,10 @@ func (c rpcClient) MarshalJSON() ([]byte, error) {
 	}
 	delete(object, "firewall")
 	delete(object, "firewall_version")
+	delete(object, "service_protection")
+	delete(object, "service_protection_version")
+	delete(object, "reverse_proxy")
+	delete(object, "reverse_proxy_version")
 	return json.Marshal(object)
 }
 

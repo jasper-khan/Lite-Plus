@@ -27,7 +27,7 @@ func (s *Store) reverseChainForInbound(inboundID string) (*models.ForwardChain, 
 
 func (s *Store) reverseLink(chainID string) (models.ForwardLink, error) {
 	var link models.ForwardLink
-	err := s.db.Where("chain_id = ?", chainID).Take(&link).Error
+	err := s.readDB().Where("chain_id = ?", chainID).Take(&link).Error
 	return link, err
 }
 
@@ -49,9 +49,6 @@ func (s *Store) upsertReverseChain(in ChainUpsert) (*ChainView, []string, error)
 		}
 		if source.NodeUUID == home {
 			return fmt.Errorf("%w: chain_reverse_endpoints", ErrInvalid)
-		}
-		if _, err := st.reverseDial(*source); err != nil {
-			return err
 		}
 		row := &models.ForwardChain{Mode: chainModeReverse, Strategy: chainStrategyNone, Enabled: true}
 		if id != "" {
@@ -78,6 +75,18 @@ func (s *Store) upsertReverseChain(in ChainUpsert) (*ChainView, []string, error)
 				return fmt.Errorf("%w: chain_reverse_in_use", ErrConflict)
 			}
 			if err := st.inboundHasManualForwarding(source.ID); err != nil {
+				return err
+			}
+		}
+		// Losing the advertised address must not prevent shutting down or
+		// renaming an already-disabled link. Still validate new links, endpoint
+		// changes, and enabled links.
+		effectiveEnabled := row.Enabled
+		if in.Enabled != nil {
+			effectiveEnabled = *in.Enabled
+		}
+		if id == "" || row.HomeNodeUUID != home || effectiveEnabled {
+			if _, err := st.reverseDial(*source); err != nil {
 				return err
 			}
 		}
@@ -123,6 +132,7 @@ func (s *Store) SaveReverseProbe(chain *ChainView, source *models.Inbound, probe
 		Where("id = ? AND updated_at = ?", source.ID, source.UpdatedAt)
 	res := s.db.Model(&models.ForwardChain{}).
 		Where("id = ? AND mode = ? AND enabled = ? AND updated_at = ?", chain.ID, chainModeReverse, true, chain.UpdatedAt).
+		Where("revision = ?", chain.Revision).
 		Where("EXISTS (?)", currentSource).
 		Where("reverse_probe_checked_at IS NULL OR reverse_probe_checked_at <= ?", probe.CheckedAt).
 		UpdateColumns(map[string]any{
@@ -223,21 +233,52 @@ func publicReverseHostname(raw string) (string, bool) {
 	return host, true
 }
 
+var reverseBlockedV4 = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+var reverseBlockedV6 = []netip.Prefix{
+	netip.MustParsePrefix("2001::/32"), // Teredo
+	netip.MustParsePrefix("2002::/16"), // 6to4 (can embed 127.0.0.1)
+}
+
+var reverseGlobalV6 = netip.MustParsePrefix("2000::/3")
+
 func validReverseCallbackIP(ip netip.Addr, stack string) bool {
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" || ip.Is4In6() {
 		return false
 	}
 	if ip.Is4() {
-		return stack != "ipv6" && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip)
+		if stack == "ipv6" {
+			return false
+		}
+		for _, pfx := range reverseBlockedV4 {
+			if pfx.Contains(ip) {
+				return false
+			}
+		}
+		return true
 	}
-	return stack != "ipv4" && netip.MustParsePrefix("2000::/3").Contains(ip)
+	if stack == "ipv4" || !reverseGlobalV6.Contains(ip) {
+		return false
+	}
+	for _, pfx := range reverseBlockedV6 {
+		if pfx.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Store) reverseSnapshot(nodeUUID string) ([]v2.ReverseForward, []models.Route, error) {
+	rdb := s.readDB()
 	var chains []models.ForwardChain
-	localSources := s.db.Model(&models.Inbound{}).Select("id").Where("node_uuid = ?", nodeUUID)
-	localLinks := s.db.Model(&models.ForwardLink{}).Select("chain_id").Where("source_inbound_id IN (?)", localSources)
-	if err := s.db.Where("mode = ? AND (home_node_uuid = ? OR id IN (?))", chainModeReverse, nodeUUID, localLinks).
+	localSources := rdb.Model(&models.Inbound{}).Select("id").Where("node_uuid = ?", nodeUUID)
+	localLinks := rdb.Model(&models.ForwardLink{}).Select("chain_id").Where("source_inbound_id IN (?)", localSources)
+	if err := rdb.Where("mode = ? AND (home_node_uuid = ? OR id IN (?))", chainModeReverse, nodeUUID, localLinks).
 		Order("id ASC").Find(&chains).Error; err != nil {
 		return nil, nil, err
 	}

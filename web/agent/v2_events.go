@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -347,6 +348,10 @@ func takeV2EventsLocked(q *v2EventQueue, limit int) []v2.Event {
 }
 
 func WaitV2Events(uuid string, ackIDs []string, timeout time.Duration) []v2.Event {
+	return WaitV2EventsContext(context.Background(), uuid, ackIDs, timeout)
+}
+
+func WaitV2EventsContext(ctx context.Context, uuid string, ackIDs []string, timeout time.Duration) []v2.Event {
 	if metricstore.EntityWritesBlocked(uuid) {
 		return nil
 	}
@@ -364,7 +369,12 @@ func WaitV2Events(uuid string, ackIDs []string, timeout time.Duration) []v2.Even
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	select {
+	case <-ctx.Done():
+		return nil
 	case <-signal:
 	case <-timer.C:
 	}

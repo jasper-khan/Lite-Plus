@@ -83,19 +83,20 @@ type ClientDeploymentProfile struct {
 
 // User represents an authenticated user
 type User struct {
-	UUID             string    `json:"uuid,omitempty" gorm:"type:varchar(36);primaryKey"`
-	Username         string    `json:"username" gorm:"type:varchar(50);unique;not null"`
-	Passwd           string    `json:"passwd,omitempty" gorm:"type:varchar(255);not null"` // Argon2id or legacy SHA-256
-	SSOType          string    `json:"sso_type" gorm:"type:varchar(20)"`                   // e.g., "github", "google"
-	SSOID            string    `json:"sso_id" gorm:"type:varchar(100)"`                    // OAuth provider's user ID
-	TwoFactor        string    `json:"-" gorm:"type:varchar(512)"`                         // Encrypted TOTP secret
-	TwoFactorCounter int64     `json:"-" gorm:"not null;default:0"`                        // Last accepted TOTP counter
-	Language         string    `json:"language,omitempty" gorm:"type:varchar(32);not null;default:''"`
-	Color            string    `json:"color,omitempty" gorm:"type:varchar(16);not null;default:''"`
-	AvatarVersion    string    `json:"avatar_version,omitempty" gorm:"type:varchar(64);not null;default:''"`
-	Sessions         []Session `json:"sessions,omitempty" gorm:"foreignKey:UUID;references:UUID;constraint:OnDelete:CASCADE,OnUpdate:CASCADE"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	UUID                   string    `json:"uuid,omitempty" gorm:"type:varchar(36);primaryKey"`
+	Username               string    `json:"username" gorm:"type:varchar(50);unique;not null"`
+	Passwd                 string    `json:"passwd,omitempty" gorm:"type:varchar(255);not null"` // Argon2id or legacy SHA-256
+	SSOType                string    `json:"sso_type" gorm:"type:varchar(20)"`                   // e.g., "github", "google"
+	SSOID                  string    `json:"sso_id" gorm:"type:varchar(100)"`                    // OAuth provider's user ID
+	TwoFactor              string    `json:"-" gorm:"type:varchar(512)"`                         // Encrypted TOTP secret
+	TwoFactorCounter       int64     `json:"-" gorm:"not null;default:0"`                        // Last accepted TOTP counter
+	TwoFactorRecoveryCodes string    `json:"-" gorm:"type:text;not null;default:''"`             // JSON array of HMAC-SHA256 recovery code hashes
+	Language               string    `json:"language,omitempty" gorm:"type:varchar(32);not null;default:''"`
+	Color                  string    `json:"color,omitempty" gorm:"type:varchar(16);not null;default:''"`
+	AvatarVersion          string    `json:"avatar_version,omitempty" gorm:"type:varchar(64);not null;default:''"`
+	Sessions               []Session `json:"sessions,omitempty" gorm:"foreignKey:UUID;references:UUID;constraint:OnDelete:CASCADE,OnUpdate:CASCADE"`
+	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
 }
 
 // PasskeyCredential stores a WebAuthn authenticator for one account.
@@ -114,15 +115,15 @@ type PasskeyCredential struct {
 
 // Session manages user sessions
 type Session struct {
-	UUID            string    `json:"uuid" gorm:"type:varchar(36)"`
-	Session         string    `json:"session" gorm:"type:varchar(255);primaryKey;uniqueIndex:idx_sessions_session;not null"`
+	UUID            string    `json:"uuid" gorm:"type:varchar(36);index"`
+	Session         string    `json:"session" gorm:"type:varchar(255);primaryKey;not null"`
 	UserAgent       string    `json:"user_agent" gorm:"type:text"`
 	Ip              string    `json:"ip" gorm:"type:varchar(100)"`
 	LoginMethod     string    `json:"login_method" gorm:"type:varchar(50)"`
 	LatestOnline    time.Time `json:"latest_online" gorm:"type:timestamp"`
 	LatestUserAgent string    `json:"latest_user_agent" gorm:"type:text"`
 	LatestIp        string    `json:"latest_ip" gorm:"type:varchar(100)"`
-	Expires         time.Time `json:"expires" gorm:"not null"`
+	Expires         time.Time `json:"expires" gorm:"not null;index"`
 	CreatedAt       time.Time `json:"created_at"`
 }
 

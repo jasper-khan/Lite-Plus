@@ -70,7 +70,7 @@ func adminGetLogs(_ context.Context, req *rpc.JsonRpcRequest) (any, *rpc.JsonRpc
 	if err != nil || pageInt <= 0 {
 		return nil, rpc.MakeError(rpc.InvalidParams, "Invalid page: "+params.Page, nil)
 	}
-	db := dbcore.GetDBInstance()
+	db := dbcore.GetReadDBInstance()
 	logs, total, facets, err := queryAdminLogs(db, adminLogQuery{
 		Limit:  limitInt,
 		Page:   pageInt,

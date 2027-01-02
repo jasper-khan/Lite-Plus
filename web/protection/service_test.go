@@ -2,32 +2,16 @@ package protection
 
 import (
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/nuomiiiii/lite/cmd/flags"
 	"github.com/nuomiiiii/lite/database/dbcore"
 	"github.com/nuomiiiii/lite/database/models"
 	protstore "github.com/nuomiiiii/lite/database/protection"
 	v2 "github.com/nuomiiiii/lite/protocol/v2"
-	"github.com/nuomiiiii/lite/utils/instancekey"
 	agent_runtime "github.com/nuomiiiii/lite/web/agent"
 )
-
-func TestMain(m *testing.M) {
-	cleanup := instancekey.SetupTempFileForTest()
-	flags.DatabaseType = flags.DatabaseTypeSQLite
-	flags.DatabaseFile = "file:web_protection_service_test?mode=memory&cache=shared"
-	db := dbcore.GetDBInstance()
-	if sqlDB, err := db.DB(); err == nil {
-		sqlDB.SetMaxOpenConns(1)
-	}
-	code := m.Run()
-	cleanup()
-	os.Exit(code)
-}
 
 func TestSaveWhitelistDoesNotRevokePeerGroupBan(t *testing.T) {
 	nodeA := "node-a-" + uuid.NewString()[:8]
@@ -147,13 +131,13 @@ func TestHitEligibleForFanoutHonorsCIDRWhitelist(t *testing.T) {
 	report := v2.ProtectionReportParams{ConfigRev: 0}
 	for _, blocked := range []string{"10.0.0.5", "2001:db8:1:2::/64"} {
 		hit := v2.ProtectionBanReason{IP: blocked, GroupID: groupID, PolicyID: pol.ID, CreatedAt: created}
-		if hitEligibleForFanout(node, hit, cfg, &pol, blocked, report) {
+		if hitEligibleForFanout(node, hit, cfg, &pol, blocked, report, nil) {
 			t.Fatalf("expected %q suppressed by CIDR whitelist even with ConfigRev=0", blocked)
 		}
 	}
 	allowed := "198.51.100.9"
 	hit := v2.ProtectionBanReason{IP: allowed, GroupID: groupID, PolicyID: pol.ID, CreatedAt: created}
-	if !hitEligibleForFanout(node, hit, cfg, &pol, allowed, report) {
+	if !hitEligibleForFanout(node, hit, cfg, &pol, allowed, report, nil) {
 		t.Fatalf("expected non-whitelisted %q eligible for fanout", allowed)
 	}
 }
