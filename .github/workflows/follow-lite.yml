@@ -1,8 +1,6 @@
 name: Follow Lite
 
 on:
-  schedule:
-    - cron: "23 * * * *"
   workflow_dispatch:
     inputs:
       lite_tag:
@@ -21,7 +19,6 @@ permissions:
 
 jobs:
   follow:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
