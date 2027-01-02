@@ -83,7 +83,8 @@ func TestUpdateGroupClearsLeaversAndDisabledGroups(t *testing.T) {
 		t.Fatal("leave and disable must send empty snapshots")
 	}
 	save := extractFunc(text, "func SaveConfig")
-	if !strings.Contains(save, "DispatchApply") || strings.Contains(save, "unbanWhitelisted") {
+	dispatchSaved := extractFunc(text, "func DispatchSavedConfig")
+	if !strings.Contains(save, "DispatchSavedConfig") || !strings.Contains(dispatchSaved, "DispatchApply") || strings.Contains(save, "unbanWhitelisted") || strings.Contains(dispatchSaved, "unbanWhitelisted") {
 		t.Fatal("whitelist save must push applyConfig directly without cross-node unban fanout")
 	}
 	shared := extractFunc(text, "func fanoutSharedBan")

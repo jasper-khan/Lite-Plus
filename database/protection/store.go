@@ -3,6 +3,7 @@ package protection
 import (
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nuomiiiii/lite/database/dbcore"
@@ -11,6 +12,26 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+var (
+	clientLocksMu sync.Mutex
+	clientLocks   = map[string]*sync.Mutex{}
+)
+
+// LockClient serializes protection and reverse-proxy config writes for one node
+// within the master process so interleaved saves cannot drop managed policies.
+func LockClient(uuid string) func() {
+	key := strings.TrimSpace(uuid)
+	clientLocksMu.Lock()
+	mu := clientLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		clientLocks[key] = mu
+	}
+	clientLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
 
 const (
 	DeliveryPending     = "pending"
@@ -22,12 +43,16 @@ const (
 )
 
 func GetConfig(uuid string) (*models.ClientProtectionConfig, error) {
+	return GetConfigTx(dbcore.GetDBInstance(), uuid)
+}
+
+func GetConfigTx(tx *gorm.DB, uuid string) (*models.ClientProtectionConfig, error) {
 	uuid = strings.TrimSpace(uuid)
 	if uuid == "" {
 		return nil, nil
 	}
 	var row models.ClientProtectionConfig
-	err := dbcore.GetDBInstance().Where("client = ?", uuid).Take(&row).Error
+	err := tx.Where("client = ?", uuid).Take(&row).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
 	}
@@ -68,8 +93,28 @@ type protectionExtras struct {
 }
 
 func SaveConfig(uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionConfig, error) {
-	row, err := EnsureConfig(uuid)
-	if err != nil {
+	return SaveConfigTx(dbcore.GetDBInstance(), uuid, cfg)
+}
+
+func SaveConfigTx(tx *gorm.DB, uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionConfig, error) {
+	uuid = strings.TrimSpace(uuid)
+	var row models.ClientProtectionConfig
+	err := tx.Where("client = ?", uuid).Take(&row).Error
+	if err == gorm.ErrRecordNotFound {
+		now := time.Now().UTC()
+		row = models.ClientProtectionConfig{
+			Client:        uuid,
+			WhitelistJSON: "[]",
+			SourcesJSON:   "[]",
+			PoliciesJSON:  "[]",
+			ExtrasJSON:    "{}",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if err := tx.Create(&row).Error; err != nil {
+			return nil, err
+		}
+	} else if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
@@ -93,8 +138,8 @@ func SaveConfig(uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionC
 	row.DeliveryError = ""
 	row.UpdatedAt = now
 	row.DeliveryUpdatedAt = &now
-	err = dbcore.GetDBInstance().Clauses(clause.OnConflict{UpdateAll: true}).Create(row).Error
-	return row, err
+	err = tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error
+	return &row, err
 }
 
 func ConfigFromRow(row *models.ClientProtectionConfig) v2.ProtectionConfig {
@@ -351,8 +396,12 @@ func ListGroups() ([]models.ProtectionGroup, error) {
 }
 
 func GetGroup(id string) (*models.ProtectionGroup, error) {
+	return GetGroupTx(dbcore.GetDBInstance(), id)
+}
+
+func GetGroupTx(tx *gorm.DB, id string) (*models.ProtectionGroup, error) {
 	var row models.ProtectionGroup
-	err := dbcore.GetDBInstance().Where("id = ?", id).Take(&row).Error
+	err := tx.Where("id = ?", id).Take(&row).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
 	}
@@ -650,14 +699,38 @@ func ReplaceMembers(groupID string, clients []string) error {
 	return nil
 }
 
+func AddMemberTx(tx *gorm.DB, groupID, uuid string) (bool, error) {
+	groupID = strings.TrimSpace(groupID)
+	uuid = strings.TrimSpace(uuid)
+	if groupID == "" || uuid == "" {
+		return false, nil
+	}
+	var n int64
+	if err := tx.Model(&models.ProtectionGroupMember{}).Where("group_id = ? AND client = ?", groupID, uuid).Count(&n).Error; err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return false, nil
+	}
+	row := models.ProtectionGroupMember{GroupID: groupID, Client: uuid, UpdatedAt: time.Now().UTC()}
+	if err := tx.Create(&row).Error; err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func IsMember(groupID, uuid string) bool {
+	return IsMemberTx(dbcore.GetDBInstance(), groupID, uuid)
+}
+
+func IsMemberTx(tx *gorm.DB, groupID, uuid string) bool {
 	groupID = strings.TrimSpace(groupID)
 	uuid = strings.TrimSpace(uuid)
 	if groupID == "" || uuid == "" {
 		return false
 	}
 	var n int64
-	if err := dbcore.GetDBInstance().Model(&models.ProtectionGroupMember{}).Where("group_id = ? AND client = ?", groupID, uuid).Count(&n).Error; err != nil {
+	if err := tx.Model(&models.ProtectionGroupMember{}).Where("group_id = ? AND client = ?", groupID, uuid).Count(&n).Error; err != nil {
 		return false
 	}
 	return n > 0

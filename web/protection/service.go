@@ -89,10 +89,19 @@ func SaveConfig(uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionC
 	if !normalized.Enabled {
 		normalized.RuntimeEnabled = false
 	}
+	unlock := protstore.LockClient(uuid)
 	row, err := protstore.SaveConfig(uuid, normalized)
+	unlock()
 	if err != nil {
 		return nil, err
 	}
+	if err := DispatchSavedConfig(uuid, row, normalized); err != nil {
+		return row, err
+	}
+	return row, nil
+}
+
+func DispatchSavedConfig(uuid string, row *models.ClientProtectionConfig, normalized v2.ProtectionConfig) error {
 	normalized.Revision = row.Revision
 	// Whitelist saves are node-local: revoke only this node's non-group DB bans and
 	// push a single coalesced applyConfig event so group peers stay untouched and
@@ -102,14 +111,14 @@ func SaveConfig(uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionC
 		_ = protstore.MarkDelivery(uuid, protstore.DeliveryQueued, "", 0)
 		if err == errQueueFull {
 			_ = protstore.MarkDelivery(uuid, protstore.DeliveryFailed, err.Error(), 0)
-			return row, err
+			return err
 		}
 	} else if !agentOnline(uuid) {
 		_ = protstore.MarkDelivery(uuid, protstore.DeliveryQueued, "", 0)
 	} else {
 		_ = protstore.MarkDelivery(uuid, protstore.DeliverySent, "", 0)
 	}
-	return row, nil
+	return nil
 }
 
 func StartUpgrade(uuid string) (*models.ProtectionUpgradeOp, v2.ProtectionResultParams, bool, error) {

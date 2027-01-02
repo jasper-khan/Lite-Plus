@@ -305,6 +305,13 @@ func completeCertFromCSR(ctx context.Context, st *store.Store, cmd models.Contro
 }
 
 func RequestACME(st *store.Store, row *models.Certificate, testCA bool) error {
+	if err := EnqueueRequestACME(st, row, testCA); err != nil {
+		return err
+	}
+	return PushPending(st, row.NodeUUID)
+}
+
+func EnqueueRequestACME(st *store.Store, row *models.Certificate, testCA bool) error {
 	if strings.TrimSpace(row.Domain) == "" || strings.TrimSpace(row.NodeUUID) == "" {
 		return fmt.Errorf("%w: domain and node required", store.ErrInvalid)
 	}
@@ -345,10 +352,7 @@ func RequestACME(st *store.Store, row *models.Certificate, testCA bool) error {
 	}
 	row.Status = models.CertPending
 	row.LastError = ""
-	if err := st.UpsertCert(row); err != nil {
-		return err
-	}
-	return PushPending(st, row.NodeUUID)
+	return st.UpsertCert(row)
 }
 
 func ApplyIssuedCert(st *store.Store, row *models.Certificate, issued *cert.Result, domain string) error {
@@ -447,6 +451,13 @@ func IssueRootCert(ctx context.Context, st *store.Store, row *models.RootCertifi
 }
 
 func DeployRootToNode(st *store.Store, root *models.RootCertificate, row *models.Certificate, shareDomain string) error {
+	if err := EnqueueDeployRootToNode(st, root, row, shareDomain); err != nil {
+		return err
+	}
+	return PushPending(st, row.NodeUUID)
+}
+
+func EnqueueDeployRootToNode(st *store.Store, root *models.RootCertificate, row *models.Certificate, shareDomain string) error {
 	if root == nil || strings.TrimSpace(root.ID) == "" {
 		return fmt.Errorf("%w: root certificate required", store.ErrInvalid)
 	}
@@ -482,10 +493,17 @@ func DeployRootToNode(st *store.Store, root *models.RootCertificate, row *models
 	if err := st.UpsertCert(row); err != nil {
 		return err
 	}
-	return PushRootToNode(st, root, row)
+	return EnqueuePushRootToNode(st, root, row)
 }
 
 func PushRootToNode(st *store.Store, root *models.RootCertificate, row *models.Certificate) error {
+	if err := EnqueuePushRootToNode(st, root, row); err != nil {
+		return err
+	}
+	return PushPending(st, row.NodeUUID)
+}
+
+func EnqueuePushRootToNode(st *store.Store, root *models.RootCertificate, row *models.Certificate) error {
 	keyPEM, err := secretcrypt.Open(root.KeyPEM)
 	if err != nil {
 		return err
@@ -502,14 +520,11 @@ func PushRootToNode(st *store.Store, root *models.RootCertificate, row *models.C
 	if err != nil {
 		return err
 	}
-	if err := st.EnqueueCommand(&models.ControlCommand{
+	return st.EnqueueCommand(&models.ControlCommand{
 		NodeUUID:    row.NodeUUID,
 		Kind:        "applyCert",
 		PayloadJSON: string(payload),
-	}); err != nil {
-		return err
-	}
-	return PushPending(st, row.NodeUUID)
+	})
 }
 
 func csrMatchesTask(csrPEM string, names []string) error {

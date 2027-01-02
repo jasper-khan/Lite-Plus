@@ -30,8 +30,9 @@ type pendingWaiter struct {
 }
 
 var (
-	waitMu  sync.Mutex
-	waiters = map[string]*pendingWaiter{}
+	waitMu           sync.Mutex
+	waiters          = map[string]*pendingWaiter{}
+	latestApplyReqID = map[string]string{}
 )
 
 func newRequestID() string {
@@ -70,46 +71,7 @@ func waitFor(requestID string, timeout time.Duration) (v2.ReverseProxyResultPara
 	}
 }
 
-func CompleteResult(uuid string, result v2.ReverseProxyResultParams) {
-	if result.Capability != nil {
-		_ = rpstore.SaveCapability(uuid, *result.Capability)
-	}
-	switch result.Kind {
-	case v2.ReverseProxyKindApply:
-		// 07: a late receipt for an older revision must not overwrite the
-		// delivery state of the current one.
-		if row, rerr := rpstore.GetConfig(uuid); rerr == nil && row != nil && row.Revision == result.Revision {
-			if len(result.SiteStatuses) > 0 {
-				_ = rpstore.SaveSiteStatuses(uuid, result.SiteStatuses)
-			}
-			status := rpstore.DeliveryApplied
-			applied := result.Revision
-			if result.Status != v2.ReverseProxyStatusOK {
-				applied = 0
-				status = rpstore.DeliveryFailed
-				if result.Status == v2.ReverseProxyStatusUnsupported {
-					status = rpstore.DeliveryUnsupported
-				}
-			}
-			_ = rpstore.MarkDelivery(uuid, status, result.Error, applied)
-		}
-	case v2.ReverseProxyKindCertReload:
-		if row, err := rpstore.GetConfig(uuid); err == nil && row != nil {
-			if row.Revision == result.Revision {
-				if len(result.SiteStatuses) > 0 {
-					_ = rpstore.SaveSiteStatuses(uuid, result.SiteStatuses)
-				}
-				if result.Status != v2.ReverseProxyStatusOK {
-					// 04: keep the last applied revision but mark the
-					// delivery failed so the UI shows it and the periodic
-					// push retries the apply (which re-renders and reloads).
-					_ = rpstore.MarkDelivery(uuid, rpstore.DeliveryFailed, result.Error, row.AppliedRevision)
-				} else if row.DeliveryStatus == rpstore.DeliveryApplied {
-					_ = rpstore.MarkDelivery(uuid, row.DeliveryStatus, "", 0)
-				}
-			}
-		}
-	}
+func notifyWaiter(result v2.ReverseProxyResultParams) {
 	waitMu.Lock()
 	waiter := waiters[result.RequestID]
 	waitMu.Unlock()
@@ -119,6 +81,91 @@ func CompleteResult(uuid string, result v2.ReverseProxyResultParams) {
 		default:
 		}
 	}
+}
+
+func firstSiteError(statuses []v2.ReverseProxySiteStatus) string {
+	for _, s := range statuses {
+		if s.Status == v2.ReverseProxySiteError {
+			if msg := strings.TrimSpace(s.Error); msg != "" {
+				return msg
+			}
+			if s.Domain != "" {
+				return "站点 " + s.Domain + " 应用失败"
+			}
+			return "站点应用失败"
+		}
+	}
+	return ""
+}
+
+func CompleteResult(uuid string, result v2.ReverseProxyResultParams) {
+	// 07: validate revision before mutating capability, site statuses or delivery state.
+	var row *models.ClientReverseProxyConfig
+	if result.Kind == v2.ReverseProxyKindApply || result.Kind == v2.ReverseProxyKindCertReload {
+		var rerr error
+		row, rerr = rpstore.GetConfig(uuid)
+		if rerr != nil || row == nil || (row.Revision > 0 && result.Revision != row.Revision) {
+			notifyWaiter(result)
+			return
+		}
+	}
+	if result.Kind == v2.ReverseProxyKindApply && result.RequestID != "" {
+		waitMu.Lock()
+		expected := latestApplyReqID[uuid]
+		waitMu.Unlock()
+		if expected != "" && result.RequestID != expected {
+			notifyWaiter(result)
+			return
+		}
+	}
+	if result.Capability != nil {
+		_ = rpstore.SaveCapability(uuid, *result.Capability)
+	}
+	status := result.Status
+	errMsg := result.Error
+	if status == v2.ReverseProxyStatusOK {
+		if siteErr := firstSiteError(result.SiteStatuses); siteErr != "" {
+			status = v2.ReverseProxyStatusError
+			errMsg = siteErr
+		}
+	}
+	switch result.Kind {
+	case v2.ReverseProxyKindApply:
+		liveSites := len(rpstore.ConfigFromRow(row).Sites)
+		// 07: never let a stale or siteless ok receipt clear a failed row before a new retry is sent.
+		if status == v2.ReverseProxyStatusOK && row.DeliveryStatus == rpstore.DeliveryFailed &&
+			(row.AppliedRevision == row.Revision || (len(result.SiteStatuses) == 0 && liveSites > 0)) {
+			notifyWaiter(result)
+			return
+		}
+		if len(result.SiteStatuses) > 0 {
+			_ = rpstore.SaveSiteStatuses(uuid, result.SiteStatuses)
+		} else if liveSites == 0 {
+			_ = rpstore.SaveSiteStatuses(uuid, []v2.ReverseProxySiteStatus{})
+		}
+		deliveryStatus := rpstore.DeliveryApplied
+		applied := result.Revision
+		if status != v2.ReverseProxyStatusOK {
+			applied = 0
+			deliveryStatus = rpstore.DeliveryFailed
+			if status == v2.ReverseProxyStatusUnsupported {
+				deliveryStatus = rpstore.DeliveryUnsupported
+			}
+		}
+		_ = rpstore.MarkDelivery(uuid, deliveryStatus, errMsg, applied)
+	case v2.ReverseProxyKindCertReload:
+		if len(result.SiteStatuses) > 0 {
+			_ = rpstore.SaveSiteStatuses(uuid, result.SiteStatuses)
+		}
+		if status != v2.ReverseProxyStatusOK {
+			// 04: keep the last applied revision but mark the delivery failed so
+			// the UI shows it and the periodic push retries the apply.
+			_ = rpstore.MarkDelivery(uuid, rpstore.DeliveryFailed, errMsg, row.AppliedRevision)
+		} else if row.DeliveryStatus == rpstore.DeliveryApplied {
+			_ = rpstore.MarkDelivery(uuid, row.DeliveryStatus, "", 0)
+		}
+	}
+	notifyWaiter(result)
 }
 
 func NodeSupports(client models.Client) bool {
@@ -174,7 +221,20 @@ func DispatchApply(uuid string, cfg v2.ReverseProxyConfig, wait bool) error {
 		startWait(id)
 		defer stopWait(id)
 	}
+	waitMu.Lock()
+	prevReqID := latestApplyReqID[uuid]
+	latestApplyReqID[uuid] = id
+	waitMu.Unlock()
 	if err := send(uuid, v2.MethodAgentReverseProxyApply, v2.ReverseProxyApplyParams{RequestID: id, Config: cfg}); err != nil {
+		waitMu.Lock()
+		if latestApplyReqID[uuid] == id {
+			if prevReqID == "" {
+				delete(latestApplyReqID, uuid)
+			} else {
+				latestApplyReqID[uuid] = prevReqID
+			}
+		}
+		waitMu.Unlock()
 		return err
 	}
 	if wait {
@@ -225,6 +285,8 @@ func syncReverseProxy(uuid string, force bool) {
 		return
 	}
 	cfg := rpstore.ConfigFromRow(row)
+	// Mark sent before dispatching so fast receipts are not treated as stale DeliveryFailed results.
+	_ = rpstore.MarkDelivery(uuid, rpstore.DeliverySent, "", 0)
 	if err := DispatchApply(uuid, cfg, false); err != nil {
 		log.Printf("reverse proxy sync apply %s: %v", uuid, err)
 		status := rpstore.DeliveryQueued
@@ -234,7 +296,6 @@ func syncReverseProxy(uuid string, force bool) {
 		_ = rpstore.MarkDelivery(uuid, status, err.Error(), 0)
 		return
 	}
-	_ = rpstore.MarkDelivery(uuid, rpstore.DeliverySent, "", 0)
 }
 
 func needsApply(row models.ClientReverseProxyConfig) bool {
@@ -245,7 +306,7 @@ func needsApply(row models.ClientReverseProxyConfig) bool {
 		return true
 	}
 	switch row.DeliveryStatus {
-	case rpstore.DeliveryFailed, rpstore.DeliveryPending, "":
+	case rpstore.DeliveryFailed, rpstore.DeliveryPending, rpstore.DeliverySent, rpstore.DeliveryQueued, "":
 		return true
 	}
 	return false

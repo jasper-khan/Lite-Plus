@@ -140,22 +140,21 @@ func adminSaveProtection(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rp
 	if err := protection.EnsureApplyAllowed(client.UUID); err != nil {
 		return nil, rpc.MakeError(rpc.PermissionDenied, err.Error(), nil)
 	}
-	// 06: managed reverse-proxy sources and policies are owned by the
-	// reverse-proxy flow; a stale protection page must not be able to drop
-	// or overwrite them.
-	merged, err := reverseproxy.MergeUserProtectionConfig(client.UUID, params.Config)
+	// 06: pre-merge and validate before consuming the grant; re-merge under
+	// lock inside SaveUserProtectionConfig so interleaved saves never drop items.
+	rawCfg := params.Config
+	merged, err := reverseproxy.MergeUserProtectionConfig(client.UUID, rawCfg)
 	if err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
 	}
-	params.Config = merged
-	if _, err := protection.NormalizeConfig(params.Config); err != nil {
+	if _, err := protection.NormalizeConfig(merged); err != nil {
 		return nil, rpc.MakeError(rpc.InvalidParams, err.Error(), nil)
 	}
 	expires, grantEpoch, rpcErr := consumeFirewallGrant(meta, params.Grant, params.PageID)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	if _, err := protection.SaveConfig(client.UUID, params.Config); err != nil {
+	if _, err := reverseproxy.SaveUserProtectionConfig(client.UUID, rawCfg); err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, err.Error(), nil)
 	}
 	actor, ip := auditActor(ctx)
