@@ -35,6 +35,14 @@ var (
 	latestApplyReqID = map[string]string{}
 )
 
+func NodeHasActiveConfig(uuid string) (bool, error) {
+	row, err := rpstore.GetConfig(uuid)
+	if err != nil {
+		return false, err
+	}
+	return row != nil && (row.Enabled || row.Revision > 0), nil
+}
+
 func newRequestID() string {
 	if id := utils.GenerateRandomString(16); id != "" {
 		return id

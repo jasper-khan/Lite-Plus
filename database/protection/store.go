@@ -121,11 +121,14 @@ func GetCapabilitiesByClients(uuids []string) (map[string]*v2.ProtectionCapabili
 }
 
 func EnsureConfig(uuid string) (*models.ClientProtectionConfig, error) {
+	return ensureConfigTx(dbcore.GetDBInstance(), uuid)
+}
+
+func ensureConfigTx(db *gorm.DB, uuid string) (*models.ClientProtectionConfig, error) {
 	uuid = strings.TrimSpace(uuid)
 	if uuid == "" {
 		return nil, nil
 	}
-	db := dbcore.GetDBInstance()
 	var row models.ClientProtectionConfig
 	if err := db.Where("client = ?", uuid).Take(&row).Error; err == nil {
 		return &row, nil
@@ -162,25 +165,12 @@ func SaveConfig(uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionC
 }
 
 func SaveConfigTx(tx *gorm.DB, uuid string, cfg v2.ProtectionConfig) (*models.ClientProtectionConfig, error) {
-	uuid = strings.TrimSpace(uuid)
-	var row models.ClientProtectionConfig
-	err := tx.Where("client = ?", uuid).Take(&row).Error
-	if err == gorm.ErrRecordNotFound {
-		now := time.Now().UTC()
-		row = models.ClientProtectionConfig{
-			Client:        uuid,
-			WhitelistJSON: "[]",
-			SourcesJSON:   "[]",
-			PoliciesJSON:  "[]",
-			ExtrasJSON:    "{}",
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		}
-		if err := tx.Create(&row).Error; err != nil {
-			return nil, err
-		}
-	} else if err != nil {
+	row, err := ensureConfigTx(tx, uuid)
+	if err != nil {
 		return nil, err
+	}
+	if row == nil {
+		return nil, gorm.ErrPrimaryKeyRequired
 	}
 	now := time.Now().UTC()
 	row.Revision++
@@ -203,8 +193,8 @@ func SaveConfigTx(tx *gorm.DB, uuid string, cfg v2.ProtectionConfig) (*models.Cl
 	row.DeliveryError = ""
 	row.UpdatedAt = now
 	row.DeliveryUpdatedAt = &now
-	err = tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error
-	return &row, err
+	err = tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(row).Error
+	return row, err
 }
 
 func ConfigFromRow(row *models.ClientProtectionConfig) v2.ProtectionConfig {

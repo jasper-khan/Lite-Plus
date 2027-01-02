@@ -18,6 +18,7 @@ import (
 	agent_runtime "github.com/nuomiiiii/lite/web/agent"
 	"github.com/nuomiiiii/lite/web/firewall"
 	"github.com/nuomiiiii/lite/web/protection"
+	"github.com/nuomiiiii/lite/web/reverseproxy"
 )
 
 // admin.client.go
@@ -204,7 +205,11 @@ func adminRemoveClient(ctx context.Context, req *rpc.JsonRpcRequest) (any, *rpc.
 	if err != nil {
 		return nil, rpc.MakeError(rpc.InternalError, "Failed to check service protection state: "+err.Error(), nil)
 	}
-	if fwActive || protActive {
+	rpActive, err := reverseproxy.NodeHasActiveConfig(params.UUID)
+	if err != nil {
+		return nil, rpc.MakeError(rpc.InternalError, "Failed to check reverse proxy state: "+err.Error(), nil)
+	}
+	if fwActive || protActive || rpActive {
 		if err := denyAPIKey(ctx); err != nil {
 			return nil, err
 		}

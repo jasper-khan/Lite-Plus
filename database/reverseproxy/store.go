@@ -35,7 +35,7 @@ func GetConfig(uuid string) (*models.ClientReverseProxyConfig, error) {
 		return nil, nil
 	}
 	var row models.ClientReverseProxyConfig
-	err := dbcore.GetDBInstance().Where("client = ?", uuid).Take(&row).Error
+	err := dbcore.GetReadDBInstance().Where("client = ?", uuid).Take(&row).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
 	}
@@ -46,22 +46,35 @@ func GetConfig(uuid string) (*models.ClientReverseProxyConfig, error) {
 }
 
 func EnsureConfig(uuid string) (*models.ClientReverseProxyConfig, error) {
-	row, err := GetConfig(uuid)
-	if err != nil || row != nil {
-		return row, err
+	return ensureConfigTx(dbcore.GetDBInstance(), uuid)
+}
+
+func ensureConfigTx(db *gorm.DB, uuid string) (*models.ClientReverseProxyConfig, error) {
+	uuid = strings.TrimSpace(uuid)
+	if uuid == "" {
+		return nil, nil
+	}
+	var row models.ClientReverseProxyConfig
+	if err := db.Where("client = ?", uuid).Take(&row).Error; err == nil {
+		return &row, nil
+	} else if err != gorm.ErrRecordNotFound {
+		return nil, err
 	}
 	now := time.Now().UTC()
-	row = &models.ClientReverseProxyConfig{
+	fresh := models.ClientReverseProxyConfig{
 		Client:           uuid,
 		SitesJSON:        "[]",
 		SiteStatusesJSON: "[]",
 		CreatedAt:        now,
 		UpdatedAt:        now,
 	}
-	if err := dbcore.GetDBInstance().Create(row).Error; err != nil {
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&fresh).Error; err != nil {
 		return nil, err
 	}
-	return row, nil
+	if err := db.Where("client = ?", uuid).Take(&row).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
 func SaveConfig(uuid string, cfg v2.ReverseProxyConfig) (*models.ClientReverseProxyConfig, error) {
@@ -69,23 +82,12 @@ func SaveConfig(uuid string, cfg v2.ReverseProxyConfig) (*models.ClientReversePr
 }
 
 func SaveConfigTx(tx *gorm.DB, uuid string, cfg v2.ReverseProxyConfig) (*models.ClientReverseProxyConfig, error) {
-	uuid = strings.TrimSpace(uuid)
-	var row models.ClientReverseProxyConfig
-	err := tx.Where("client = ?", uuid).Take(&row).Error
-	if err == gorm.ErrRecordNotFound {
-		now := time.Now().UTC()
-		row = models.ClientReverseProxyConfig{
-			Client:           uuid,
-			SitesJSON:        "[]",
-			SiteStatusesJSON: "[]",
-			CreatedAt:        now,
-			UpdatedAt:        now,
-		}
-		if err := tx.Create(&row).Error; err != nil {
-			return nil, err
-		}
-	} else if err != nil {
+	row, err := ensureConfigTx(tx, uuid)
+	if err != nil {
 		return nil, err
+	}
+	if row == nil {
+		return nil, gorm.ErrPrimaryKeyRequired
 	}
 	now := time.Now().UTC()
 	row.Revision++
@@ -96,8 +98,8 @@ func SaveConfigTx(tx *gorm.DB, uuid string, cfg v2.ReverseProxyConfig) (*models.
 	row.DeliveryError = ""
 	row.UpdatedAt = now
 	row.DeliveryUpdatedAt = &now
-	err = tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(&row).Error
-	return &row, err
+	err = tx.Clauses(clause.OnConflict{UpdateAll: true}).Create(row).Error
+	return row, err
 }
 
 func ConfigFromRow(row *models.ClientReverseProxyConfig) v2.ReverseProxyConfig {
@@ -180,7 +182,7 @@ func SiteStatusesFromRow(row *models.ClientReverseProxyConfig) []v2.ReverseProxy
 }
 
 func DueClientUUIDs() ([]string, error) {
-	db := dbcore.GetDBInstance()
+	db := dbcore.GetReadDBInstance()
 	if db == nil {
 		return nil, nil
 	}
